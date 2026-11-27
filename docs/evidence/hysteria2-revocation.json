@@ -1,0 +1,946 @@
+{
+  "run": {
+    "version": "2.14.0",
+    "upstream_commit": "c2b181e0b0e72b077e4b0b7297735af14d1f9929",
+    "sha256": {
+      "hysteria.exe": "6ee18e99f826670a249ad20400c536900cb6fb5369237e30768df9032ac92d80",
+      "hysteria-linux-amd64": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2"
+    },
+    "environment": "Windows amd64 loopback; linux/amd64 Docker, --network none, no production configuration",
+    "interpretation": {
+      "overlap": "A real client had entered the HTTP authentication callback before the SQLite revoke committed. The fixture released its pending read after commit; the decision was deny. The native phase after an allow response and before connection registration was not isolated.",
+      "idle": "Authenticated idle A still counted in GET /online after shared-server kick; this alone does not establish continued data access.",
+      "separate_process": "No new echo observed after the stopped server exited. The remote client may wait for its own timeout.",
+      "outside_scope": "48-hour policy, mainland UDP availability, two production nodes and end-user apps were not tested."
+    }
+  },
+  "shared_windows": [
+    {
+      "variant": "pending",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 18.71,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 2,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": true,
+      "pending_client_auth_error": true,
+      "same_B_socket_echoes": 52,
+      "same_B_socket_echoes_after_kick": 45,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 26,
+      "time_ms": {
+        "revoke": 1890.8,
+        "kick": 1928.35,
+        "old_socket_end": 1947.06,
+        "end": 3336.65
+      },
+      "decisions": [
+        {
+          "start_ms": 634.84,
+          "decision_ms": 635.46,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1249.28,
+          "decision_ms": 1249.89,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1886.54,
+          "decision_ms": 1891.37,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1999.16,
+          "decision_ms": 1999.9,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 2064.55,
+          "decision_ms": 2065.14,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 29.93,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 52,
+      "same_B_socket_echoes_after_kick": 45,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 26,
+      "time_ms": {
+        "revoke": 1844.42,
+        "kick": 1857.33,
+        "old_socket_end": 1887.26,
+        "end": 3259.8
+      },
+      "decisions": [
+        {
+          "start_ms": 568.06,
+          "decision_ms": 568.61,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1191.39,
+          "decision_ms": 1192.04,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1813.88,
+          "decision_ms": 1814.48,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1936.12,
+          "decision_ms": 1936.69,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1988.64,
+          "decision_ms": 1989.19,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "pending",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 30.17,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 2,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": true,
+      "pending_client_auth_error": true,
+      "same_B_socket_echoes": 52,
+      "same_B_socket_echoes_after_kick": 46,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 26,
+      "time_ms": {
+        "revoke": 1819.29,
+        "kick": 1832.54,
+        "old_socket_end": 1862.71,
+        "end": 3264.18
+      },
+      "decisions": [
+        {
+          "start_ms": 570.23,
+          "decision_ms": 570.81,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1195.36,
+          "decision_ms": 1195.96,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1814.96,
+          "decision_ms": 1819.82,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1918.85,
+          "decision_ms": 1919.44,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1980.04,
+          "decision_ms": 1980.62,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 30.55,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 51,
+      "same_B_socket_echoes_after_kick": 45,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 26,
+      "time_ms": {
+        "revoke": 1839.16,
+        "kick": 1840.03,
+        "old_socket_end": 1870.58,
+        "end": 3256.51
+      },
+      "decisions": [
+        {
+          "start_ms": 582.38,
+          "decision_ms": 582.94,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1204.54,
+          "decision_ms": 1205.11,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1826.53,
+          "decision_ms": 1827.12,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1919.99,
+          "decision_ms": 1920.55,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1971.58,
+          "decision_ms": 1972.14,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "pending",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 24.78,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 2,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": true,
+      "pending_client_auth_error": true,
+      "same_B_socket_echoes": 51,
+      "same_B_socket_echoes_after_kick": 45,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 26,
+      "time_ms": {
+        "revoke": 1833.46,
+        "kick": 1847.04,
+        "old_socket_end": 1871.82,
+        "end": 3257.5
+      },
+      "decisions": [
+        {
+          "start_ms": 585.09,
+          "decision_ms": 585.65,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1209.03,
+          "decision_ms": 1209.63,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1828.42,
+          "decision_ms": 1834.55,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1921.55,
+          "decision_ms": 1922.17,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 1985.82,
+          "decision_ms": 1986.42,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 21.95,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 52,
+      "same_B_socket_echoes_after_kick": 45,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 26,
+      "time_ms": {
+        "revoke": 1844.67,
+        "kick": 1882.61,
+        "old_socket_end": 1904.56,
+        "end": 3278.97
+      },
+      "decisions": [
+        {
+          "start_ms": 590.34,
+          "decision_ms": 590.97,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1211.02,
+          "decision_ms": 1211.63,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1827.62,
+          "decision_ms": 1828.29,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 1954.2,
+          "decision_ms": 1954.81,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 2004.95,
+          "decision_ms": 2005.56,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    }
+  ],
+  "shared_linux": [
+    {
+      "variant": "pending",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 15.6,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 2,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": true,
+      "pending_client_auth_error": true,
+      "same_B_socket_echoes": 38,
+      "same_B_socket_echoes_after_kick": 33,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 31,
+      "time_ms": {
+        "revoke": 260.29,
+        "kick": 272.93,
+        "old_socket_end": 288.53,
+        "end": 1120.64
+      },
+      "decisions": [
+        {
+          "start_ms": 40.5,
+          "decision_ms": 40.75,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 150.65,
+          "decision_ms": 150.96,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 259.97,
+          "decision_ms": 260.6,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 306.71,
+          "decision_ms": 306.9,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 320.32,
+          "decision_ms": 320.61,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 24.0,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 38,
+      "same_B_socket_echoes_after_kick": 33,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 31,
+      "time_ms": {
+        "revoke": 236.26,
+        "kick": 260.92,
+        "old_socket_end": 284.92,
+        "end": 1096.07
+      },
+      "decisions": [
+        {
+          "start_ms": 22.66,
+          "decision_ms": 22.9,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 121.97,
+          "decision_ms": 122.28,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 233.04,
+          "decision_ms": 233.25,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 295.33,
+          "decision_ms": 295.53,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 306.86,
+          "decision_ms": 307.1,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "pending",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 15.2,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 2,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": true,
+      "pending_client_auth_error": true,
+      "same_B_socket_echoes": 38,
+      "same_B_socket_echoes_after_kick": 33,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 31,
+      "time_ms": {
+        "revoke": 218.15,
+        "kick": 242.88,
+        "old_socket_end": 258.08,
+        "end": 1078.48
+      },
+      "decisions": [
+        {
+          "start_ms": 23.11,
+          "decision_ms": 23.3,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 121.02,
+          "decision_ms": 121.21,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 217.86,
+          "decision_ms": 218.35,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 276.68,
+          "decision_ms": 276.86,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 288.8,
+          "decision_ms": 288.99,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 24.3,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 37,
+      "same_B_socket_echoes_after_kick": 32,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 31,
+      "time_ms": {
+        "revoke": 223.35,
+        "kick": 235.88,
+        "old_socket_end": 260.19,
+        "end": 1071.05
+      },
+      "decisions": [
+        {
+          "start_ms": 23.4,
+          "decision_ms": 23.59,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 120.54,
+          "decision_ms": 120.76,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 218.41,
+          "decision_ms": 218.61,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 269.42,
+          "decision_ms": 269.6,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 281.28,
+          "decision_ms": 281.46,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "pending",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 15.2,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 2,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": true,
+      "pending_client_auth_error": true,
+      "same_B_socket_echoes": 38,
+      "same_B_socket_echoes_after_kick": 33,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 31,
+      "time_ms": {
+        "revoke": 218.62,
+        "kick": 243.42,
+        "old_socket_end": 258.62,
+        "end": 1090.83
+      },
+      "decisions": [
+        {
+          "start_ms": 23.32,
+          "decision_ms": 23.51,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 121.07,
+          "decision_ms": 121.25,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 218.29,
+          "decision_ms": 218.82,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 277.82,
+          "decision_ms": 278.03,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 290.74,
+          "decision_ms": 290.92,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    },
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 23.51,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 37,
+      "same_B_socket_echoes_after_kick": 32,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 31,
+      "time_ms": {
+        "revoke": 223.14,
+        "kick": 235.69,
+        "old_socket_end": 259.2,
+        "end": 1071.26
+      },
+      "decisions": [
+        {
+          "start_ms": 23.36,
+          "decision_ms": 23.55,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 120.34,
+          "decision_ms": 120.52,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 219.34,
+          "decision_ms": 219.55,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 269.58,
+          "decision_ms": 269.77,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 282.09,
+          "decision_ms": 282.34,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    }
+  ],
+  "long_idle_linux": [
+    {
+      "variant": "idle",
+      "online_baseline": {
+        "share-A:v1": 1,
+        "share-B:v1": 1
+      },
+      "online_before_kick": {
+        "share-A:v1": 2,
+        "share-B:v1": 1
+      },
+      "online_at_end": {
+        "share-A:v1": 1,
+        "share-B:v1": 2
+      },
+      "kick_http": 200,
+      "old_socket_end": "EOFError",
+      "kick_to_socket_end_ms": 13.39,
+      "same_A_stream_acks_after_policy_commit_before_kick": 1,
+      "A_denials_since_commit": 1,
+      "fresh_A_exit": 1,
+      "fresh_A_auth_error": true,
+      "pending_auth_crossed_commit": false,
+      "pending_client_auth_error": false,
+      "same_B_socket_echoes": 480,
+      "same_B_socket_echoes_after_kick": 474,
+      "same_B_socket_error": null,
+      "fresh_B_echoes": 472,
+      "time_ms": {
+        "revoke": 255.87,
+        "kick": 292.7,
+        "old_socket_end": 306.1,
+        "end": 12440.08
+      },
+      "decisions": [
+        {
+          "start_ms": 33.9,
+          "decision_ms": 34.39,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 144.47,
+          "decision_ms": 144.79,
+          "id": "share-B:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 252.29,
+          "decision_ms": 252.7,
+          "id": "share-A:v1",
+          "allowed": true
+        },
+        {
+          "start_ms": 327.3,
+          "decision_ms": 327.52,
+          "id": "share-A:v1",
+          "allowed": false
+        },
+        {
+          "start_ms": 342.38,
+          "decision_ms": 342.67,
+          "id": "share-B:v1",
+          "allowed": true
+        }
+      ]
+    }
+  ],
+  "process_isolation_linux": [
+    {
+      "A_process_Pss_KiB_before_revoke": 8243,
+      "server_A_exit": 0,
+      "exclusive_udp_port_released": true,
+      "server_B_same_process": true,
+      "A_old_stream_end": "no EOF observed",
+      "A_old_stream_echoes_after_process_exit": 0,
+      "A_established_idle_client_received_fresh_echo": false,
+      "A_old_UDP_returned_new_echo": false,
+      "A_inflight_decision_denied_after_commit": true,
+      "A_starting_client_exit": null,
+      "A_after_restart_fresh_auth_denied": true,
+      "B_original_stream_error": null,
+      "B_same_socket_echoes_after_A_exit": 63,
+      "B_original_UDP_echo_after_A_exit": true,
+      "B_new_client_echoes": 36
+    },
+    {
+      "A_process_Pss_KiB_before_revoke": 8292,
+      "server_A_exit": 0,
+      "exclusive_udp_port_released": true,
+      "server_B_same_process": true,
+      "A_old_stream_end": "no EOF observed",
+      "A_old_stream_echoes_after_process_exit": 0,
+      "A_established_idle_client_received_fresh_echo": false,
+      "A_old_UDP_returned_new_echo": false,
+      "A_inflight_decision_denied_after_commit": true,
+      "A_starting_client_exit": null,
+      "A_after_restart_fresh_auth_denied": true,
+      "B_original_stream_error": null,
+      "B_same_socket_echoes_after_A_exit": 63,
+      "B_original_UDP_echo_after_A_exit": true,
+      "B_new_client_echoes": 36
+    },
+    {
+      "A_process_Pss_KiB_before_revoke": 8072,
+      "server_A_exit": 0,
+      "exclusive_udp_port_released": true,
+      "server_B_same_process": true,
+      "A_old_stream_end": "no EOF observed",
+      "A_old_stream_echoes_after_process_exit": 0,
+      "A_established_idle_client_received_fresh_echo": false,
+      "A_old_UDP_returned_new_echo": false,
+      "A_inflight_decision_denied_after_commit": true,
+      "A_starting_client_exit": null,
+      "A_after_restart_fresh_auth_denied": true,
+      "B_original_stream_error": null,
+      "B_same_socket_echoes_after_A_exit": 63,
+      "B_original_UDP_echo_after_A_exit": true,
+      "B_new_client_echoes": 36
+    },
+    {
+      "A_process_Pss_KiB_before_revoke": 8275,
+      "followup_seconds": 13.53,
+      "server_A_exit": 0,
+      "exclusive_udp_port_released": true,
+      "server_B_same_process": true,
+      "A_old_stream_end": "TimeoutError",
+      "A_old_stream_echoes_after_process_exit": 0,
+      "A_established_idle_client_received_fresh_echo": false,
+      "A_old_UDP_returned_new_echo": false,
+      "A_inflight_decision_denied_after_commit": true,
+      "A_starting_client_exit": null,
+      "A_after_restart_fresh_auth_denied": true,
+      "B_original_stream_error": null,
+      "B_same_socket_echoes_after_A_exit": 528,
+      "B_original_UDP_echo_after_A_exit": true,
+      "B_new_client_echoes": 500
+    }
+  ]
+}
