@@ -244,6 +244,44 @@ func TestReceiptsVersionAndRecovery(t *testing.T) {
 		t.Fatal("重复旧回执覆盖了新结果")
 	}
 }
+func TestGrantNumberSurvivesUpgradeAndPruning(t *testing.T) {
+	s, now := serviceTest(t)
+	create := func(svc *Service) Grant {
+		return mustGrant(t, svc, Action{Op: "create", Kind: "share", Request: randomToken(), End: now.Add(time.Hour).Unix()})
+	}
+	first, kept, last := create(s), create(s), create(s)
+	// 还原旧版数据库，再以已有记录的最大编号初始化新版。
+	if _, err := s.db.Exec("DROP TABLE grant_numbers"); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := openService(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upgraded.db.Exec("DELETE FROM grants WHERE id IN (?,?)", first.ID, last.ID); err != nil {
+		t.Fatal(err)
+	}
+	upgraded.db.Close()
+	restarted, err := openService(s.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.db.Close()
+	next := create(restarted)
+	if next.ID != "RG-0004" || next.Slot != first.Slot {
+		t.Fatal("清理后应复用空闲端口，订阅编号必须继续递增")
+	}
+	tx, err := restarted.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	retained, err := loadGrant(tx, kept.ID)
+	if err != nil || retained.Keys != kept.Keys || retained.Links != kept.Links {
+		t.Fatal("保留的订阅发生变化")
+	}
+}
+
 func TestServiceRestart(t *testing.T) {
 	cfg := testSettings(t.TempDir())
 	s, e := openService(cfg)

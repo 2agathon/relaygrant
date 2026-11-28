@@ -103,6 +103,10 @@ func openService(cfg Settings) (*Service, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, slot INTEGER UNIQUE NOT NULL, body BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS grant_numbers(singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL);
+ INSERT INTO grant_numbers(singleton,last_id)
+ SELECT 1,COALESCE(MAX(CAST(substr(id,4) AS INTEGER)),0) FROM grants WHERE 1
+ ON CONFLICT(singleton) DO UPDATE SET last_id=MAX(last_id,excluded.last_id);
  CREATE TABLE IF NOT EXISTS requests(k TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, grantid TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS receipts(node INTEGER,id TEXT,body BLOB NOT NULL, PRIMARY KEY(node,id));
  CREATE TABLE IF NOT EXISTS codes(email TEXT PRIMARY KEY,hash TEXT,expires INTEGER,attempts INTEGER,sent INTEGER);
@@ -253,7 +257,16 @@ func (s *Service) change(a Action) (Grant, error) {
 				}
 			}
 		}
-		g = Grant{ID: fmt.Sprintf("RG-%04d", len(list)+1), Kind: a.Kind, Note: a.Note, State: "active", Start: now, End: a.End, Rev: 1, Version: 1, Slot: slot}
+		// 报失编号与节点端口分开分配。清理历史记录后，旧编号仍不能指向另一份授权。
+		var serial int
+		err = tx.QueryRow("UPDATE grant_numbers SET last_id=last_id+1 WHERE singleton=1 AND last_id<99999999 RETURNING last_id").Scan(&serial)
+		if errors.Is(err, sql.ErrNoRows) {
+			return g, fmt.Errorf("%w：订阅编号已用尽", errConflict)
+		}
+		if err != nil {
+			return g, err
+		}
+		g = Grant{ID: fmt.Sprintf("RG-%04d", serial), Kind: a.Kind, Note: a.Note, State: "active", Start: now, End: a.End, Rev: 1, Version: 1, Slot: slot}
 		if a.Verified {
 			if a.Kind != "share" {
 				return g, errInvalid
