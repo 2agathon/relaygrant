@@ -1,7 +1,7 @@
 ---
 subject: 自托管代理订阅的按需分享与管理
 created_at: "2026-11-27T20:46:22Z"
-updated_at: "2026-11-28T06:20:26Z"
+updated_at: "2026-11-28T06:52:15Z"
 ---
 
 # Relaygrant
@@ -18,7 +18,7 @@ Relaygrant 是一个自托管的代理订阅管理工具。拥有几条线路的
 
 ## 当前产品规格
 
-以下是下一轮 UX/UI 和工程验收使用的权威资料。仓库中已发布的实现仍以 [v1.0.0](https://github.com/2agathon/relaygrant/tree/v1.0.0) 为基线，首版实现固定为两台节点。本次确定业务规格，当前图册将在 UX/UI 阶段共同设计。
+以下是下一轮 UX/UI 和工程验收使用的权威资料。仓库中已发布的实现仍以 [v1.0.0](https://github.com/2agathon/relaygrant/tree/v1.0.0) 为基线，首版实现固定为两台节点。[首发交互图册](design/atlas.html)按业务流程展示完整页面，分支旁列有适用规则与验收条件。下载 HTML 后可直接在浏览器中查看。
 
 | 想了解什么 | 从哪里看 |
 | --- | --- |
@@ -36,6 +36,6 @@ Relaygrant 是一个自托管的代理订阅管理工具。拥有几条线路的
 
 ## 查阅和复用历史版本
 
-当前文档和未来的当前图册使用无版本号的路径。历史版本的相关材料单独冻结。复用历史材料时，将所需文件复制到当前路径，再编辑副本。
+当前文档和图册使用无版本号的路径。历史版本的相关材料单独冻结。复用历史材料时，将所需文件复制到当前路径，再编辑副本。
 
 [V1 归档首页](archive/v1/README.md)保存首版[静态图册](archive/v1/design/atlas.html)、[工程设计](archive/v1/docs/engineering-design.md)及实验依据。[Git 标签 v1.0.0](https://github.com/2agathon/relaygrant/tree/v1.0.0)可取回当时的完整仓库。
