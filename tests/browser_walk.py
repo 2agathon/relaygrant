@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright, expect
 BASE="http://127.0.0.1:21510"
 OWNER="owner@example.invalid"
 READER="holder@example.invalid"
-ATLAS=Path(__file__).resolve().parents[1]/"design"/"atlas.html"
+ATLAS=Path(__file__).resolve().parents[1]/"archive"/"v1"/"design"/"atlas.html"
 
 
 class Walk:
