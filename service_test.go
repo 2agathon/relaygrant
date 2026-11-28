@@ -1,0 +1,325 @@
+package main
+
+import (
+	"bytes"
+
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testSettings(dir string) Settings {
+	return Settings{Admin: "owner@example.invalid", Database: filepath.Join(dir, "manager.db"), PublicURL: "http://127.0.0.1:21510", Listen: "127.0.0.1:21510", Slots: 24, Pepper: randomToken(), Nodes: [2]Endpoint{
+		{Host: "127.0.0.1", SNI: "localhost", PortBase: 23100, BaseURL: "http://127.0.0.1:21511", Token: randomToken()},
+		{Host: "127.0.0.1", SNI: "localhost", PortBase: 23200, BaseURL: "http://127.0.0.1:21512", Token: randomToken()}}}
+}
+func serviceTest(t *testing.T) (*Service, *time.Time) {
+	t.Helper()
+	cfg := testSettings(t.TempDir())
+	s, e := openService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { s.db.Close() })
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	return s, &now
+}
+func mustGrant(t *testing.T, s *Service, a Action) Grant {
+	t.Helper()
+	g, e := s.change(a)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return g
+}
+func TestExpiredBackupPageOnlyIdentifiesCurrentExpiredBackup(t *testing.T) {
+	s, now := serviceTest(t)
+	g := mustGrant(t, s, Action{Op: "create", Request: randomToken(), Kind: "share", End: now.Add(24 * 24 * time.Hour).Unix()})
+	check := func(token string, known bool) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/d/"+token, nil)
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		html := rec.Body.String()
+		if rec.Code != http.StatusGone || strings.Contains(html, g.ID) != known || strings.Contains(html, "复制报失编号") != known {
+			t.Fatal("失效页面的状态、编号或恢复方式错误")
+		}
+		for _, private := range []string{g.Keys[0], g.Keys[1], g.Links[0], g.Links[1]} {
+			if strings.Contains(html, private) {
+				t.Fatal("失效页面输出了私用配置")
+			}
+		}
+	}
+	check(g.Links[losAngeles], false)
+	*now = time.Unix(g.BackupEnd, 0)
+	check(g.Links[losAngeles], true)
+	check(g.Links[osaka], false)
+	check(randomToken(), false)
+	mustGrant(t, s, Action{Op: "rotate", ID: g.ID, Expected: g.Rev, Request: randomToken()})
+	check(g.Links[losAngeles], false)
+}
+
+func TestIdentityAndSingleClaim(t *testing.T) {
+	s, now := serviceTest(t)
+	codes := map[string]string{}
+	s.mail = func(email, code string) error { codes[email] = code; return nil }
+	a := Action{Op: "create", Request: randomToken(), Kind: "share", End: now.Add(12 * 24 * time.Hour).Unix(), Verified: true}
+	g := mustGrant(t, s, a)
+	if mustGrant(t, s, a).ID != g.ID {
+		t.Fatal("创建重试改变编号")
+	}
+	srv := httptest.NewServer(s.routes())
+	defer srv.Close()
+	request := func(client *http.Client, path string, v any) (int, string) {
+		t.Helper()
+		b, _ := json.Marshal(v)
+		resp, e := client.Post(srv.URL+"/api/"+path, "application/json", bytes.NewReader(b))
+		if e != nil {
+			t.Error(e)
+			return 0, ""
+		}
+		defer resp.Body.Close()
+		var str string
+		_ = json.NewDecoder(resp.Body).Decode(&str)
+		return resp.StatusCode, str
+	}
+	users := []string{"first@example.invalid", "second@example.invalid"}
+	var clients []*http.Client
+	for _, email := range users {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar}
+		clients = append(clients, c)
+		if code, _ := request(c, "code", authInput{Email: email, Invite: g.Invite}); code != 200 || codes[email] == "" {
+			t.Fatal("领取邮件未投递")
+		}
+		if code, _ := request(c, "login", authInput{Email: email, Code: "invalid"}); code != 403 {
+			t.Fatal("接受了无效验证码")
+		}
+		if code, _ := request(c, "login", authInput{Email: email, Code: codes[email]}); code != 200 {
+			t.Fatal("邮箱登录失败")
+		}
+		if code, _ := request(c, "login", authInput{Email: email, Code: codes[email]}); code != 403 {
+			t.Fatal("验证码被重复使用")
+		}
+	}
+	type outcome struct {
+		i, code int
+		id      string
+	}
+	ch := make(chan outcome, 2)
+	for i, c := range clients {
+		go func() { code, id := request(c, "claim", authInput{Invite: g.Invite}); ch <- outcome{i, code, id} }()
+	}
+	one, two := <-ch, <-ch
+	if two.code == 200 {
+		one, two = two, one
+	}
+	if one.code != 200 || one.id != g.ID || two.code != 409 {
+		t.Fatal("并发邀请的绑定数有误")
+	}
+	if code, id := request(clients[one.i], "claim", authInput{Invite: g.Invite}); code != 200 || id != g.ID {
+		t.Fatal("领取重试未返回原结果")
+	}
+	if code, _ := request(clients[one.i], "change", Action{Op: "revoke", ID: g.ID, Request: randomToken(), Expected: g.Rev}); code != 403 {
+		t.Fatal("领取账号可管理订阅")
+	}
+	*now = now.Add(25 * time.Hour)
+	if _, e := s.claim(g.Invite, users[one.i]); e != nil {
+		t.Fatal("已领取重试失败", e)
+	}
+	a.Request = randomToken()
+	other := mustGrant(t, s, a)
+	*now = now.Add(25 * time.Hour)
+	if _, e := s.claim(other.Invite, users[one.i]); !errors.Is(e, errMissing) {
+		t.Fatal("过期邀请可领取")
+	}
+	resp, e := clients[one.i].Get(srv.URL + "/api/list")
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatal("过期会话仍可用")
+	}
+}
+func TestReceiptsVersionAndRecovery(t *testing.T) {
+	s, now := serviceTest(t)
+	g := mustGrant(t, s, Action{Op: "create", Request: randomToken(), Kind: "share", End: now.Add(10 * 24 * time.Hour).Unix()})
+	sess := Session{Email: s.cfg.Admin, Verified: now.UnixNano()}
+	report := func(n int, digest string, failed bool) Receipt {
+		*now = now.Add(time.Millisecond)
+		r := Receipt{ID: g.ID, Version: g.Version, Rev: g.Rev, Sequence: now.UnixNano(), DisabledSaved: true, OldExited: true, PortReleased: true, NewReady: g.State == "active", Digest: digest, Failed: failed}
+		if e := s.record(n, r); e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	publish := func() {
+		for n := range locations {
+			report(n, "", false)
+		}
+		for n := range locations {
+			v, e := s.snapshot(n)
+			if e != nil || v.Decisions[0].Artifact == nil {
+				t.Fatal("缺少发布内容", e)
+			}
+			report(n, v.Decisions[0].Artifact.Digest, false)
+		}
+	}
+	if _, e := s.deliver(sess, g.ID); !errors.Is(e, errPending) {
+		t.Fatal("提前签发")
+	}
+	report(0, "", false)
+	if _, e := s.deliver(sess, g.ID); !errors.Is(e, errPending) {
+		t.Fatal("单地确认即交付")
+	}
+	publish()
+	original, e := s.deliver(sess, g.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	const holder = "reader@example.invalid"
+	tx, _ := s.db.Begin()
+	old, _ := loadGrant(tx, g.ID)
+	old.Holder = holder
+	if e = saveGrant(tx, old); e != nil {
+		t.Fatal(e)
+	}
+	if e = tx.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	originalKeys := g.Keys
+	stale := report(0, "old", false)
+	g = mustGrant(t, s, Action{Op: "rotate", Request: randomToken(), ID: g.ID, Expected: g.Rev})
+	publish()
+	if e = s.record(0, stale); !errors.Is(e, errConflict) {
+		t.Fatal("迟到修订被接受")
+	}
+	if _, e = s.deliver(sess, g.ID); !errors.Is(e, errAccess) {
+		t.Fatal("换密后未要求重新验证")
+	}
+	sess.Verified = now.Add(time.Second).UnixNano()
+	next, e := s.deliver(sess, g.ID)
+	if e != nil || next.Primary == original.Primary || next.Backup == original.Backup || next.End != original.End || g.Keys[0] == originalKeys[0] || g.Keys[1] == originalKeys[1] {
+		t.Fatal("换密或截止错误")
+	}
+	if _, e = s.deliver(Session{Email: holder, Verified: sess.Verified}, g.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.deliver(Session{Email: "outsider@example.invalid", Verified: sess.Verified}, g.ID); !errors.Is(e, errAccess) {
+		t.Fatal("第三方取回新密钥")
+	}
+	g = mustGrant(t, s, Action{Op: "revoke", Request: randomToken(), ID: g.ID, Expected: g.Rev})
+	report(0, "", false)
+	summary := func() Summary {
+		tx, _ := s.db.Begin()
+		defer tx.Rollback()
+		m, _, _, e := s.inspect(tx, g)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return m
+	}
+	if summary().Contained || summary().Nodes[1].Execution != "待确认" {
+		t.Fatal("单地收回被标记完成")
+	}
+	oldFail := report(1, "", true)
+	if summary().Nodes[1].Execution != "执行失败" {
+		t.Fatal("明确失败未显示")
+	}
+	report(1, "", false)
+	_ = s.record(1, oldFail)
+	if !summary().Contained {
+		t.Fatal("重复旧回执覆盖了新结果")
+	}
+}
+func TestServiceRestart(t *testing.T) {
+	cfg := testSettings(t.TempDir())
+	s, e := openService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := mustGrant(t, s, Action{Op: "create", Request: randomToken(), Kind: "share", End: time.Now().Add(time.Hour).Unix()})
+	g = mustGrant(t, s, Action{Op: "revoke", ID: g.ID, Request: randomToken(), Expected: g.Rev})
+	s.db.Close()
+	reopened, e := openService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer reopened.db.Close()
+	snap, e := reopened.snapshot(1)
+	if e != nil || len(snap.Decisions) != 1 || snap.Decisions[0].State != "revoked" || snap.Decisions[0].Key != "" {
+		t.Fatal("恢复数据库复活了已禁用的凭据")
+	}
+}
+
+// 仅测试二进制含隔离邮箱和时钟入口。所有接口绑定回环，生产程序不包含此函数。
+func TestLoopbackFixture(t *testing.T) {
+	dir := os.Getenv("RELAYGRANT_TEST_DIR")
+	if dir == "" {
+		t.Skip("仅由隔离联调启动")
+	}
+	cfg := testSettings(dir)
+	if value := os.Getenv("RELAYGRANT_TEST_PORT"); value != "" {
+		port, e := strconv.Atoi(value)
+		if e != nil || port < 1024 || port > 65000 {
+			t.Fatal("测试端口无效")
+		}
+		cfg.Listen = fmt.Sprintf("127.0.0.1:%d", port)
+		cfg.PublicURL = "http://" + cfg.Listen
+		for i := range cfg.Nodes {
+			cfg.Nodes[i].BaseURL = fmt.Sprintf("http://127.0.0.1:%d", port+1+i)
+		}
+	}
+	cfg.RuleFile = filepath.Join(dir, "rules.json")
+	cfg.RetirementEvidence = filepath.Join(dir, "legacy.json")
+	mustWrite := func(name string, v any) {
+		b, _ := json.Marshal(v)
+		if e := os.WriteFile(filepath.Join(dir, name), b, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := os.Stat(cfg.RuleFile); errors.Is(e, os.ErrNotExist) {
+		mustWrite("rules.json", []string{"DOMAIN-SUFFIX,cn,国内服务", "MATCH,线路选择"})
+		mustWrite("legacy.json", [2]bool{})
+	}
+	// 令测试夹具可在保留同一数据库和节点身份的情况下重启。
+	if b, e := os.ReadFile(filepath.Join(dir, "fixture.json")); e == nil {
+		if e = json.Unmarshal(b, &cfg); e != nil {
+			t.Fatal(e)
+		}
+	} else {
+		mustWrite("fixture.json", cfg)
+	}
+	s, e := openService(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.db.Close()
+	s.now = func() time.Time {
+		b, _ := os.ReadFile(filepath.Join(dir, "offset"))
+		v, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		return time.Now().Add(time.Duration(v) * time.Second)
+	}
+	s.mail = func(email, code string) error {
+		return os.WriteFile(filepath.Join(dir, digest([]byte(email))+".mail"), []byte(code), 0600)
+	}
+	listener, e := net.Listen("tcp4", cfg.Listen)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer listener.Close()
+	fmt.Println("本机隔离管理端已就绪")
+	t.Fatal(http.Serve(listener, s.routes()))
+}

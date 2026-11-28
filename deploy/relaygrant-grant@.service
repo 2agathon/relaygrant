@@ -1,0 +1,18 @@
+[Unit]
+Description=Relaygrant 订阅实例 %i
+BindsTo=relaygrant-node.service
+After=relaygrant-node.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/relaygrant/agent.py instance /etc/relaygrant/node.json %i
+KillMode=control-group
+TimeoutStopSec=6
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/relaygrant-node
+InaccessiblePaths=-/etc/relaygrant/manager.json -/var/lib/relaygrant-manager
+CapabilityBoundingSet=
+LimitCORE=0

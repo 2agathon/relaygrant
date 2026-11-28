@@ -1,0 +1,21 @@
+# 本机实施记录和运行时凭据
+/.ai/plans/first-release.md
+.env
+.env.local
+*.dpapi
+*.kdbx
+*.key
+*.pem
+*.db
+*.db-shm
+*.db-wal
+manager.json
+node.json
+gmail-send-only.json
+google-desktop-client.json
+
+# 工程验收的本地构建输出
+__pycache__/
+*.pyc
+*.exe
+*.test

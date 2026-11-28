@@ -1,0 +1,20 @@
+[Unit]
+Description=Relaygrant 订阅管理端
+After=network.target
+
+[Service]
+ExecStart=/usr/local/lib/relaygrant/manager /etc/relaygrant/manager.json
+User=relaygrant-manager
+Group=relaygrant-manager
+StateDirectory=relaygrant-manager
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

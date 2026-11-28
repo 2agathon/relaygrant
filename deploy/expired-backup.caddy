@@ -1,0 +1,16 @@
+# 洛杉矶站点在 handle /d/* 内导入。下载仍首先由节点授权，浏览器仅在 410 时获得取回页。
+route {
+    @backupBrowser header Accept *text/html*
+    reverse_proxy @backupBrowser 127.0.0.1:18452 {
+        @gone status 410
+        handle_response @gone {
+            # 管理端可以解释到期原因。管理端不可达时仍可读取节点原有的取回页。
+            reverse_proxy 127.0.0.1:18451 127.0.0.1:18452 {
+                lb_policy first
+                lb_try_duration 1s
+                fail_duration 3s
+            }
+        }
+    }
+    reverse_proxy 127.0.0.1:18452
+}
