@@ -1,3 +1,4 @@
+import {initWorkspace} from './workspace.js';
 import {esc, button, field, identityBar, workspaceBar, authLayout, listPage, loadingBars, refnum, methodChoice, nodeLines, rowStatus} from './views.js';
 
 const app = document.querySelector('#app');
@@ -11,6 +12,8 @@ let createdForDelivery = '', replacedGrant = '', resumeCopy = '', copyOrigin = '
 const state = { grants: [], admin: false, selected: recovery, tab: 'share', mobileList: true, screen: 'loading', email: '', code: false, message: '', authReason: '', delivery: null };
 let refreshTimer, feedbackTimer, activeRequest, refreshSequence=0, busy = false, inlinePanel = false, claimRequested=false;
 
+const desk=initWorkspace({app,state,when,change:applyAction,deliver:showDelivery,invoke:act,onNavigate:()=>{inlinePanel=false;createdForDelivery='';}});
+const scopeText = g => (g?.Scope||[]).join('、') || '无获准线路';
 const displayTime=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 function when(seconds){
  if(!seconds)return '待确认';
@@ -67,8 +70,8 @@ async function refresh(showLoading=false, afterLogin=false, background=false) {
  }
  try{
   const v=await api('list');if(seq!==refreshSequence)return;
-  if(background && (inlinePanel || dialog.open || app.querySelector('.more-actions[open]') || busy || (state.admin===v.Admin && JSON.stringify(state.grants)===JSON.stringify(v.Grants)))){schedule();return;}
-  state.admin=v.Admin;state.grants=v.Grants;sessionStorage.setItem('rg-had-session','1');
+  if(background && (!desk.stable() || inlinePanel || dialog.open || app.querySelector('.more-actions[open]') || busy || (state.admin===v.Admin && JSON.stringify(state.grants)===JSON.stringify(v.Grants) && JSON.stringify(state.registry)===JSON.stringify(v.Registry||[])))){schedule();return;}
+  state.admin=v.Admin;state.grants=v.Grants;state.registry=v.Registry||[];sessionStorage.setItem('rg-had-session','1');
   if(invite && claimRequested && state.screen!=='workspace'){
    try{state.selected=await api('claim',{Invite:invite});state.mobileList=false;const claimed=await api('list');state.grants=claimed.Grants;}
    catch(e){
@@ -92,40 +95,7 @@ function schedule(){
  refreshTimer=setTimeout(()=>{if(!dialog.open && !inlinePanel && state.screen==='workspace'&&!busy&&!state.delivery){refresh(false,false,true);}else if(state.screen==='workspace'){schedule();}},4000);
 }
 
-function detail(g){
- if(!g)return '<h1>暂无订阅</h1><p>生成一份包含大阪和洛杉矶的独立订阅。</p>'+button('生成订阅','create','primary');
- const effective=g.State==='active', personal=g.Kind==='personal', rotated=g.LastOp==='rotate';
- const failed=g.Nodes.filter(n=>n.Execution==='执行失败').map(n=>n.Node).join('、');
- const outcome=g.State==='expired'?'授权已到期':g.State==='revoked'?(g.Contained?'两地已完成收回':'收回待确认'):
-   g.Ready?({rotate:personal?'个人订阅已换密':'已换密，等待重新交付',extend:'续期已生效',note:'备注已保存',backup:'备用地址已更新'}[g.LastOp]||''):
-   (rotated?'换密中':g.LastOp==='create'?'生成结果尚未确认':'等待节点确认');
- const heading=failed?failed+'节点执行失败':!effective?(g.State==='expired'?'截止执行情况':'收回执行情况'):rotated?'旧凭据隔离结果':'节点执行情况';
- const scope=personal?'个人订阅 · 大阪与洛杉矶':g.Verified?(g.Bound?'已验证领取':'等待验证领取'):'匿名分享';
- const isolated=!effective || rotated;
- const personalSummary=personal && effective && g.Ready && !rotated;
- const observations='<section class="section"><h3>最近连接情况</h3>'+nodeLines(g.Nodes,false,when)+'</section>';
- const actions=[], more=[];
- if(effective){
-   const secondary=personal?more:actions;
-   if(personal && g.Ready)actions.push(button(rotated?'复制新的个人订阅地址':'复制个人订阅地址','personal-copy','primary'));
-   secondary.push(button(rotated && !personal?'取得新交付信息':'查看交付信息','deliver'),
-     button('查看规则版本','rules'),button('延长期限','extend'),button('编辑备注','note'));
-   actions.push(button(personal?'处理个人订阅泄露':'处理泄露','leak','quiet'));
-   if(personal)more.push(button('停用个人订阅','revoke','quiet'));
- }else{actions.push(button('重新分享','create','primary'));}
- return '<div class="ticket"><div class="code">'+(personal?'PERSONAL · ':'')+esc(g.ID)+'</div><h1>'+esc(title(g))+'</h1><p>'+status(g)+' · '+esc(scope)+(effective&&g.Ready?' · 两地已就绪':'')+'</p></div>'+
-   (g.Note?field('管理备注',g.Note):'')+(outcome?'<p class="notice">'+esc(outcome)+'</p>':'')+
-   (isolated?field('旧下载入口','旧地址无法取得新版配置'):'')+
-   (isolated || !g.Ready?'<section class="section"><h3>'+esc(heading)+'</h3>'+nodeLines(g.Nodes,true,when,isolated)+'</section>':'')+
-   (personalSummary?'<div class="personal-nodes">'+g.Nodes.map(n=>field(n.Node,n.Online==null?'当前未知':'在线 '+n.Online+' 个客户端')).join('')+'</div>':observations)+
-   (personal?'<p class="lead">使用个人配置的副本都计入本订阅。客户端数不能确定实际人数或身份。</p>':'')+
-   (personalSummary?'':field('使用截止',when(g.End)))+
-   (rotated&&g.Ready?'<p class="notice">'+(personal?'请在本人保留的每台设备上重新导入新配置。':g.Verified?'原领取账号可重新验证并取回。':'匿名分享需要管理者经可信渠道重新交付。')+'</p>':'')+
-   '<div class="actions">'+actions.join('')+'</div>'+(more.length?'<details class="more-actions"><summary>更多管理操作</summary>'+(personalSummary?field('使用截止',when(g.End))+observations:'')+'<div class="actions">'+more.join('')+'</div></details>':'');
-}
-function accountActions(){
- return '<div class="account-actions">'+button('历史共享凭据','legacy')+button('退出登录','logout')+'</div>';
-}
+function actionsHelp(){return '<div class="actions">'+button('如何继续使用？','help')+'</div>';}
 function render(){
  const g=selected();
  if(!state.admin&&!invite&&!recovery){app.innerHTML=header(true)+authLayout('<h1>此账号没有管理权限</h1><p class="lead">可从原领取入口取回自己的订阅。</p>'+button('退出账号','logout'));return;}
@@ -134,26 +104,17 @@ function render(){
   const renewed=allowed && g.Ready && recovery && g.Version>1;
   const waiting=allowed && !g.Ready && !g.BackupReady;
   const heading=waiting?'等待节点确认':allowed?(renewed?'新订阅已可取回':(invite?'已领取':'取回')+title(g)):g?'这份分享已结束':'无权取回当前配置';
-  const caption=waiting?'须等节点确认后才能取得当前配置。':allowed && !g.Ready?'大阪暂不可交付。可以从洛杉矶备用入口取得配置。':allowed?(renewed?'领取身份已确认。请在自己的设备上导入新地址。':'此账号可以取回自己的订阅。'):g?'这份授权已结束，原地址不能继续交付。':'请使用原领取账号或联系管理者核对编号。';
+  const caption=waiting?'须等节点确认后才能取得当前配置。':allowed && !g.Ready?'主入口暂不可交付。可从已发布的备用入口取得同一份配置。':allowed?(renewed?'领取身份已确认。请在自己的设备上导入新地址。':'此账号可以取回自己的订阅。'):g?'这份授权已结束，原地址不能继续交付。':'请使用原领取账号或联系管理者核对编号。';
   app.innerHTML=header(true)+'<section class="public">'+(renewed?'<p class="crumb">订阅取回　/　'+esc(g.ID)+'</p>':'')+'<h1>'+esc(heading)+'</h1><p class="lead">'+caption+'</p>'+
    (g||recovery?refnum(g?.ID || recovery):'')+
-   (allowed?(renewed?field('使用截止',when(g.End))+field('节点','大阪、洛杉矶'):'')+
+   (allowed?(renewed?field('使用截止',when(g.End))+field('获准线路',scopeText(g)):'')+
     (g.LastOp==='backup'&&(g.Ready||g.BackupReady)?'<p class="notice">备用地址已更新</p>':'')+
-    (waiting?'': '<div class="actions">'+(g.Ready?button(renewed?'复制新订阅地址':'复制订阅地址','holder-copy','primary'):'')+button('查看备用入口','holder-backup',g.Ready?'':'primary')+'</div>'):'')+
+    (waiting?(g.BackupExpired?button('取得新备用地址','backup','primary'):''): '<div class="actions">'+(g.PrimaryReady?button(renewed?'复制新订阅地址':'复制订阅地址','holder-copy','primary'):'')+button('查看备用入口','holder-backup',g.Ready?'':'primary')+'</div>'):'')+
+   (g&&allowed?field('可用线路',scopeText(g))+actionsHelp():'')+
    '<div class="account-actions">'+button('退出账号','logout')+'</div></section>';return;
 
  }
- const list=state.grants.filter(x=>x.Kind===state.tab).reverse();
- const current=list.find(x=>x.ID===state.selected)||list.find(x=>x.State==='active')||list[0];state.selected=current?.ID||'';
- if(!current){
-   const personal=state.tab==='personal';
-   app.innerHTML=header()+listPage(personal?'个人订阅':'我分享的订阅',personal?'还没有生成个人订阅。原来共用的配置仍在「历史共享凭据」中单独记录迁移状态。':'暂无订阅。还没有生成过独立分享。',
-     (personal?field('个人订阅包含的节点','大阪、洛杉矶'):'')+'<div class="actions">'+button(personal?'生成个人订阅':'生成分享订阅','create','primary')+'</div>'+accountActions());
-   return;
- }
- const rows=list.map(x=>'<button data-id="'+esc(x.ID)+'" class="'+(current===x?'selected':'')+'">'+'<span>'+esc(title(x))+(x.Note?'<em>'+esc(x.Note)+'</em>':'')+'</span><small>'+esc(rowStatus(x))+'</small></button>').join('');
- app.innerHTML=header()+'<div class="workspace '+(state.mobileList?'mobile-list':'mobile-detail')+'"><aside class="rail"><h3>'+esc(state.tab==='personal'?'个人订阅':'我分享的订阅')+'</h3>'+rows+(!list.length?button('生成订阅','create','primary'):'')+
- '<div class="rail-create">'+button('生成分享订阅','create-share','primary')+'</div>'+accountActions()+'</aside><section class="detail">'+button(state.tab==='personal'?'‹ 个人订阅':'‹ 我分享的订阅','back','mobileback')+detail(current)+'</section></div>';
+ desk.render();
 }
 function modal(heading, body, actions=''){
  const isForm=body.includes('<form');
@@ -165,7 +126,7 @@ function panel(heading, body, actions=''){
  if(dialog.open)dialog.close();
  inlinePanel=true;state.mobileList=false;render();
  feedback.textContent='';clearTimeout(feedbackTimer);
- const bar=app.querySelector('.appbar');if(bar)bar.outerHTML=workspaceBar(state.tab,true,true);
+
  const target=app.querySelector('.public, .detail, .listpage');
  const crumb=state.admin&&!invite&&!recovery?(state.tab==='personal'?'个人订阅':'我分享的订阅')+'　/　'+(heading.includes('历史')?'历史共享凭据':selected()?title(selected()):heading):'订阅领取与取回';
  target.innerHTML='<p class="crumb">'+esc(crumb)+'</p><h1>'+esc(heading)+'</h1>'+body+'<div class="actions">'+actions+button('返回订阅','return')+'</div>';
@@ -194,7 +155,7 @@ async function applyAction(action){
   throw e;
  }
  createdForDelivery=action.Op==='create'?id:'';state.selected=id;state.mobileList=false;state.delivery=null;state.tab=action.Op==='create'?action.Kind:(selected()?.Kind || state.tab);
- dialog.close();inlinePanel=false;await refresh();announce(action.Op==='create'?'已建立授权，正在核对两地节点。':'已保存');
+ dialog.close();inlinePanel=false;await refresh();announce(action.Op==='create'?'已建立授权，正在核对所选节点和下载入口。':'已保存');
 }
 async function getDelivery(g, intent=''){
  try{
@@ -203,30 +164,32 @@ async function getDelivery(g, intent=''){
    return data;
  }catch(e){
    if(e.status===403){resumeCopy=intent;enterAuth('请重新验证邮箱以取回新的交付信息。','delivery');return null;}
-   panel(e.status===409?'等待节点确认':'交付信息不可用','<p>'+esc(e.message)+'</p>',button('重新查看','deliver'));
+   panel(e.status===409?'等待节点确认':'交付信息不可用','<p>'+esc(e.message)+'</p>',
+     (e.status===409&&g.BackupExpired?button('取得新备用地址','backup','primary'):'')+button('重新查看','deliver'));
    return null;
  }
 }
 async function showDelivery(source=''){
  const g=selected();if(!g)return;
  const d=await getDelivery(g);if(!d)return;
- const expired=!d.Backup&&!d.Invite;
+ const expired=!d.Backup&&!d.Invite&&g.BackupExpired;
  const holder=!state.admin || Boolean(invite || recovery);
  const method=g.Verified?'验证账号后领取':g.Kind==='personal'?'本人取回':'匿名分享';
+ const showAddresses=(!d.Invite ? (d.Primary?field('主订阅地址',d.Primary):'')+(d.Backup?field('备用取回地址',d.Backup):''):'');
  if(holder){
    const heading=expired?'备用地址已过期':g.LastOp==='backup'?'备用地址已更新':'备用订阅地址';
-   panel(heading,'<p class="lead">'+esc(title(g))+' · 大阪、洛杉矶</p>'+refnum(d.ID)+
-     field('洛杉矶备用地址',expired?'已到期':'有效')+field('地址到期',when(d.BackupEnd))+field('使用截止',when(d.End))+
-     '<p class="notice">'+(expired?'原领取账号已验证，可以取得新的备用下载地址。':'导入后，可在 Clash 的线路选择中选择洛杉矶。')+'</p>',
-     expired?button('取得新备用地址','backup','primary'):button('复制备用地址','copy-backup','primary'));
+   panel(heading,'<p class="lead">'+esc(title(g))+' · '+esc(scopeText(g))+'</p>'+refnum(d.ID)+
+     field('备用取回地址',expired?'已到期':d.Backup?'已发布':'待发布')+field('地址到期',when(d.BackupEnd))+field('使用截止',when(d.End))+
+     '<p class="notice">'+(expired?'原领取账号已验证，可以取得新的备用下载地址。':g.Scope.length===1?'本订阅仅含一条获准线路。备用地址可下载同一配置，无法提供另一条代理线路。':'导入后，可在客户端选择配置中列出的获准线路。')+'</p>',
+     expired?button('取得新备用地址','backup','primary'):d.Backup?button('复制备用地址','copy-backup','primary'):button('重新核对','holder-backup'));
  }else{
    const heading=d.Invite?'邀请已生成':expired?'备用地址已过期':g.LastOp==='backup'?'备用地址已更新':g.LastOp==='rotate'?'新交付信息已就绪':source==='created'?title(g)+'已生成':title(g)+'的交付信息';
    let actions;
    if(d.Invite){actions=button('复制领取邀请','copy-invite','primary');}
    else{actions=button('复制交付信息','copy-pack','primary')+(d.Primary?button('仅复制订阅地址','copy-primary'):'')+
-     (expired?button('更新备用地址','backup'):button('复制备用地址','copy-backup'))+button('仅复制报失编号','copy-id');}
-   panel(heading,'<p class="lead">'+(d.Invite?'接收方打开一次性领取邀请，验证账号后取得可刷新订阅。':'交付包包含报失编号、可导入 Clash 的订阅地址、备用地址及其有效期。')+'</p>'+refnum(d.ID)+(source==='created' && replacedGrant?field('原分享',replacedGrant+' · 已结束'):'')+field('使用节点','大阪、洛杉矶')+field('领取方式',method)+field('使用截止',when(d.End))+
-     (d.Invite?field('邀请到期',when(g.InviteEnd)):field('洛杉矶备用地址',(expired?'已到期 · ':'')+when(d.BackupEnd)))+
+     (expired?button('更新备用地址','backup'):d.Backup?button('复制备用地址','copy-backup'):'')+button('仅复制报失编号','copy-id');}
+   panel(heading,'<p class="lead">'+(d.Invite?'接收方打开一次性领取邀请，验证账号后取得可刷新订阅。':'交付包包含报失编号、可导入 Clash 的订阅地址、备用地址及其有效期。')+'</p>'+refnum(d.ID)+(source==='created' && replacedGrant?field('原分享',replacedGrant+' · 已结束'):'')+field('可用线路',scopeText(g))+showAddresses+field('领取方式',method)+field('使用截止',when(d.End))+
+     (d.Invite?field('邀请到期',when(g.InviteEnd)):field('备用地址到期',(expired?'已到期 · ':'')+when(d.BackupEnd)))+
      (g.LastOp==='rotate'?field('凭据版本',edition(g)):'')+
      '<p class="notice">'+(d.Invite?'领取邀请和分享编号将一起复制。请发给预期领取者。':'地址和配置含访问凭据。报失时只需提供编号。')+'</p>',actions);
  }
@@ -242,13 +205,14 @@ function confirmPersonalCopy(which){
 async function directCopy(kind){
  const g=selected();if(!g)return;
  const d=await getDelivery(g,kind);if(!d)return;
- if(!d.Primary){await showDelivery();return;}
+ if(!d.Primary && !(kind==='personal' && d.Backup)){await showDelivery();return;}
  state.delivery=d;copyOrigin=kind;
- if(kind==='personal')confirmPersonalCopy('primary');else await copy('primary');
+ if(kind==='personal')confirmPersonalCopy(d.Primary?'primary':'backup');else await copy('primary');
 }
 async function copy(which){
  const d=state.delivery;if(!d)return;
- const pack=d.ID+'\n订阅地址 '+(d.Primary||'大阪待确认')+'\n备用地址 '+(d.Backup||'已到期')+'\n备用地址到期 '+when(d.BackupEnd)+'\n使用截止 '+when(d.End);
+ const guide=new URL('/',location.origin);guide.searchParams.set('guide',d.ID);guide.hash=new URLSearchParams(d.Scope.map(n=>['line',n])).toString();
+ const pack=d.ID+'\n使用说明 '+guide.href+'\n可用线路 '+scopeText(d)+'\n订阅地址 '+(d.Primary||'待发布')+'\n备用地址 '+(d.Backup||(Date.now()/1000>=d.BackupEnd?'已到期':'待发布'))+'\n备用地址到期 '+when(d.BackupEnd)+'\n使用截止 '+when(d.End);
  const value={pack,primary:d.Primary,backup:d.Backup,id:d.ID,invite:d.Invite?d.ID+'\n'+d.Invite:''}[which];
  const target=app.querySelector('.public, .detail, .listpage');
  if(!target || !value)return;
@@ -257,7 +221,7 @@ async function copy(which){
  try{
   await navigator.clipboard.writeText(value);
   const caption=which==='primary' && copyOrigin==='personal'?(selected()?.Version>1?'新个人地址已复制':'个人订阅地址已复制'):which==='primary' && copyOrigin==='holder'&&recovery?'新订阅地址已复制':{pack:'交付信息已复制',primary:'订阅地址已复制',backup:'备用地址已复制',id:'报失编号已复制',invite:'领取邀请已复制'}[which];
-  feedbackBox.innerHTML='<h3>'+esc(caption)+'</h3><p class="lead">'+(which==='id'?'可以用这个编号报失。':which==='pack'?'已复制编号、主备地址和有效期，可以交给预期接收方。':'复制内容仅包含本次选择的信息。')+'</p>';
+  feedbackBox.innerHTML='<h3>'+esc(caption)+'</h3><p class="lead">'+(which==='id'?'可以用这个编号报失。':which==='pack'?'已复制编号、可用入口、获准线路和有效期，可以交给预期接收方。':'复制内容仅包含本次选择的信息。')+'</p>';
  }catch{
   feedbackBox.classList.add('blocked');
   feedbackBox.innerHTML='<h3>未能写入剪贴板</h3><p class="lead">可选中下方内容手动复制。</p><textarea readonly aria-label="手动复制内容"></textarea>';
@@ -272,6 +236,7 @@ async function copy(which){
 }
 async function act(action,el){
  const g=selected();
+ if(state.admin && !invite && !recovery && await desk.action(action))return;
  if(el?.dataset.id){createdForDelivery='';inlinePanel=false;state.delivery=null;state.selected=el.dataset.id;state.mobileList=false;render();return;}
  if(action==='confirm-personal-copy'){
    const choice=dialog.dataset.copy;
@@ -280,6 +245,7 @@ async function act(action,el){
    await copy(choice);
    return;
  }
+ if(action==='copy-report-id'){state.delivery={ID:g.ID,Scope:g.Scope};copyOrigin='holder';await copy('id');return;}
  if(action?.startsWith('copy-')){
    const which=action.slice(5);
    if(g?.Kind==='personal' && ['primary','backup','pack'].includes(which) && state.delivery){
@@ -288,6 +254,11 @@ async function act(action,el){
    return;
  }
  switch(action){
+ case 'help': panel('如何继续使用？',field('获准线路',scopeText(g)),button('已导入配置','installed')+button('在新手机取回','handset')+button('凭编号报失','report'));return;
+ case 'installed':panel(g.Scope.length>1?'使用原配置切换线路':'暂时没有可切换的线路',field('获准线路',scopeText(g))+'<p>在客户端的线路选择中查看当前授权。'+(g.Scope.length===1?'唯一线路离线时，请等待恢复或联系管理者。':'可逐一测试其他获准线路。')+'</p>',button('换机取回','handset'));return;
+ case 'handset':panel('在新手机上取回配置',field('获准代理',scopeText(g))+field('备用截止',when(g.BackupEnd)),button('查看备用地址','holder-backup')+button('查看导入方法','import-guide'));return;
+ case 'import-guide':panel('在客户端添加远程订阅','<p>打开客户端的订阅管理，添加远程订阅，粘贴有效地址并更新。</p>'+field('刷新后应看到',scopeText(g)));return;
+ case 'report':panel('凭编号联系管理者','<p>只需提供订阅编号。</p>'+refnum(g.ID),button('复制编号','copy-report-id'));return;
  case 'retry-invite':await start();return;
  case 'claim-start':claimRequested=true;enterAuth('请验证用于领取的邮箱。');return;
  case 'close':dialog.close();if(copyOrigin==='personal')state.delivery=null;return;
@@ -295,12 +266,12 @@ async function act(action,el){
  case 'retry':await refresh(true);return;
  case 'email':state.code=false;state.message='';renderAuth();return;
  case 'resend':await sendCode();state.message='验证码已重新发送。';renderAuth();return;
- case 'logout':await api('logout',{});sessionStorage.removeItem('rg-had-session');state.admin=false;state.grants=[];state.selected='';enterAuth('已退出登录。');app.innerHTML=header(true)+(invite||recovery?'<section class="public"><h1>已退出账号</h1>'+button('返回登录','sign-in')+'</section>':authLayout('<h1>已退出管理账号</h1><p class="lead">再次管理订阅需要登录。已导入的有效节点配置继续可用。</p>'+button('返回登录','sign-in','primary')));return;
+ case 'logout':await api('logout',{});sessionStorage.removeItem('rg-had-session');state.admin=false;state.grants=[];state.registry=[];desk.home();state.selected='';enterAuth('已退出登录。');app.innerHTML=header(true)+(invite||recovery?'<section class="public"><h1>已退出账号</h1>'+button('返回登录','sign-in')+'</section>':authLayout('<h1>已退出管理账号</h1><p class="lead">再次管理订阅需要登录。已导入的有效节点配置继续可用。</p>'+button('返回登录','sign-in','primary')));return;
  case 'sign-in':enterAuth();return;
  case 'back':createdForDelivery='';state.delivery=null;inlinePanel=false;state.mobileList=true;render();return;
  case 'personal':case 'shares':createdForDelivery='';inlinePanel=false;state.delivery=null;state.tab=action==='personal'?'personal':'share';state.selected='';state.mobileList=true;render();return;
- case 'create-share':formDialog('create','share');return;
- case 'create':case 'note':case 'extend':formDialog(action);return;
+ case 'create-share':case 'create':dialog.close();await desk.action(action==='create'&&state.tab==='personal'?'new/personal':'new/share');return;
+ case 'note':case 'extend':formDialog(action);return;
  case 'deliver':await showDelivery();return;
  case 'holder-copy':await directCopy('holder');return;
  case 'personal-copy':await directCopy('personal');return;
@@ -320,13 +291,14 @@ async function act(action,el){
  }
 }
 async function run(fn){
- if(busy)return;busy=true;
+ if(busy)return;busy=true;app.setAttribute('aria-busy','true');dialog?.setAttribute('aria-busy','true');
  try{await fn();}catch(e){if(state.screen==='auth'){state.message=e.status===403?'验证码无效或已过期。':e.message;renderAuth();}
  else if(e.status===403){enterAuth('请重新验证邮箱。','session');}else{announce(e.message);}}
- finally{busy=false;}
+ finally{busy=false;app.removeAttribute('aria-busy');dialog?.removeAttribute('aria-busy');}
 }
 document.addEventListener('click',e=>{const el=e.target.closest('button[data-action],button[data-id]');if(el)run(()=>act(el.dataset.action,el));});
 document.addEventListener('change',e=>{
+ if(desk.updateField(e.target))return;
  const edit=e.target.closest('#edit');
  if(edit && e.target.name==='method'){
    edit.querySelector('button:not([type=button])').textContent=edit.elements.method.value==='verified'?'生成领取邀请':'生成订阅';
@@ -338,6 +310,7 @@ document.addEventListener('submit',e=>{
  if(app.hasAttribute('data-expiry'))return;
  e.preventDefault();const form=e.target;
  run(async()=>{
+ if(desk.submit(form))return;
  if(form.id==='leak-choice'){const op=form.elements.method.value;if(op==='rotate'||op==='revoke')await act(op);return;}
  if(form.id==='auth'){
   if(!state.code){const input=form.elements.email;state.email=input.value.trim();if(!state.email||!input.validity.valid){state.message='邮箱地址格式不正确，请检查后重新填写。';renderAuth();return;}await sendCode();return;}
@@ -358,7 +331,7 @@ async function start() {
  if (!invite) {await refresh(true);return;}
  try{
   const v=await api('invitation?token='+encodeURIComponent(invite));invitationID=v.ID;
-  app.innerHTML=header(true)+'<section class="public"><h1>'+esc(v.Bound?'此邀请已被领取':'领取分享')+'</h1><p class="lead">'+esc(v.Bound?'只有原领取账号可以重新验证取回。':'大阪、洛杉矶 · 验证后绑定领取账号。')+'</p>'+refnum(v.ID)+(v.Bound?'':field('邀请有效至',when(v.InviteEnd)))+field('使用截止',when(v.End))+button(v.Bound?'验证原领取账号':'验证账号并领取','claim-start','primary')+'</section>';
+  app.innerHTML=header(true)+'<section class="public"><h1>'+esc(v.Bound?'此邀请已被领取':'领取分享')+'</h1><p class="lead">'+esc(v.Bound?'只有原领取账号可以重新验证取回。':scopeText(v)+' · 验证后绑定领取账号。')+'</p>'+refnum(v.ID)+(v.Bound?'':field('邀请有效至',when(v.InviteEnd)))+field('使用截止',when(v.End))+button(v.Bound?'验证原领取账号':'验证账号并领取','claim-start','primary')+'</section>';
  }catch(e){
   const gone=e.status===404 || e.status===410;
   app.innerHTML=header(true)+'<section class="public"><h1>'+esc(e.status===410?'领取邀请已过期':gone?'领取邀请已失效':'暂时无法读取邀请')+'</h1><p class="lead">'+esc(gone?'请联系分享者获取新邀请。':'请检查网络后重试。')+'</p>'+(e.grantID?refnum(e.grantID):'')+(gone?'':button('重新读取邀请','retry-invite','primary'))+'</section>';
@@ -371,4 +344,20 @@ if(app.hasAttribute('data-expiry')){
    catch{result.textContent='未能写入剪贴板，可以手动复制报失编号。';const input=document.createElement('input');input.readOnly=true;input.value=id;input.setAttribute('aria-label','手动复制报失编号');result.append(input);input.select();}
    result.className='inlinefeedback';
  });
+}else if(query.has('guide')){
+ const id=query.get('guide'),lines=new URLSearchParams(location.hash.slice(1)).getAll('line').slice(0,40);
+ const scope=lines.map(n=>n.slice(0,80)).join('、');
+ const frame=(title,body)=>{app.innerHTML=identityBar(true)+'<section class="public"><h1>'+esc(title)+'</h1>'+body+'</section>';};
+ const guideButton=(label,key)=>'<button class="btn" type="button" data-guide="'+key+'">'+label+'</button>';
+ function guide(key){
+  const back=guideButton('返回使用说明','start');
+  if(!/^RG-[0-9]{4,8}$/.test(id)){frame('使用说明不可用','<p>请检查交付包中的说明地址。</p>');return;}
+  if(key==='installed'){frame(lines.length===1?'暂时没有可切换的线路':'使用原配置切换线路',field('交付时的线路',scope)+'<p>在客户端刷新配置后查看当前获准线路。'+(lines.length===1?'唯一线路失联时，请等待恢复或联系管理者。':'可在「线路选择」中测试其他获准线路。')+'</p>'+back);return;}
+  if(key==='new'){frame('在新手机上取回配置',field('交付时的线路',scope)+'<p>在客户端添加远程订阅，粘贴最近一次交付的有效主地址或备用地址。匿名分享的两个地址均失效时，请向管理者提供编号。</p>'+refnum(id)+guideButton('凭编号联系管理者','report')+back);return;}
+  if(key==='report'){frame('凭编号联系管理者',refnum(id)+guideButton('复制编号','copy')+back);return;}
+  frame('如何继续使用？',field('订阅编号',id)+field('交付时的线路',scope)+'<div class="actions">'+guideButton('已经导入 · 连接不上','installed')+guideButton('新手机 · 需要重新导入','new')+guideButton('联系管理者','report')+'</div>');
+ }
+ app.addEventListener('click',async ev=>{const key=ev.target.closest('[data-guide]')?.dataset.guide;if(!key)return;
+  if(key==='copy'){let text='编号已复制';try{await navigator.clipboard.writeText(id);}catch{text='可手动复制 '+id;}feedback.textContent=text;}else{guide(key);}});
+ guide('start');
 }else{start();}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"maps"
 
 	"encoding/json"
 	"errors"
@@ -19,9 +20,9 @@ import (
 )
 
 func testSettings(dir string) Settings {
-	return Settings{Admin: "owner@example.invalid", Database: filepath.Join(dir, "manager.db"), PublicURL: "http://127.0.0.1:21510", Listen: "127.0.0.1:21510", Slots: 24, Pepper: randomToken(), Nodes: [2]Endpoint{
-		{Host: "127.0.0.1", SNI: "localhost", PortBase: 23100, BaseURL: "http://127.0.0.1:21511", Token: randomToken()},
-		{Host: "127.0.0.1", SNI: "localhost", PortBase: 23200, BaseURL: "http://127.0.0.1:21512", Token: randomToken()}}}
+	return Settings{Admin: "owner@example.invalid", Database: filepath.Join(dir, "manager.db"), PublicURL: "http://127.0.0.1:21510", Listen: "127.0.0.1:21510", Slots: 24, Pepper: randomToken(), Nodes: []Endpoint{
+		{ID: "osaka", Name: "大阪", Role: "primary", Host: "127.0.0.1", SNI: "localhost", PortBase: 23100, BaseURL: "http://127.0.0.1:21511", Token: randomToken()},
+		{ID: "los-angeles", Name: "洛杉矶", Role: "backup", Host: "127.0.0.1", SNI: "localhost", PortBase: 23200, BaseURL: "http://127.0.0.1:21512", Token: randomToken()}}}
 }
 func serviceTest(t *testing.T) (*Service, *time.Time) {
 	t.Helper()
@@ -45,7 +46,7 @@ func mustGrant(t *testing.T, s *Service, a Action) Grant {
 }
 func TestExpiredBackupPageOnlyIdentifiesCurrentExpiredBackup(t *testing.T) {
 	s, now := serviceTest(t)
-	g := mustGrant(t, s, Action{Op: "create", Request: randomToken(), Kind: "share", End: now.Add(24 * 24 * time.Hour).Unix()})
+	g := mustGrant(t, s, Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Request: randomToken(), Kind: "share", End: now.Add(24 * 24 * time.Hour).Unix()})
 	check := func(token string, known bool) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/d/"+token, nil)
@@ -55,7 +56,7 @@ func TestExpiredBackupPageOnlyIdentifiesCurrentExpiredBackup(t *testing.T) {
 		if rec.Code != http.StatusGone || strings.Contains(html, g.ID) != known || strings.Contains(html, "复制报失编号") != known {
 			t.Fatal("失效页面的状态、编号或恢复方式错误")
 		}
-		for _, private := range []string{g.Keys[0], g.Keys[1], g.Links[0], g.Links[1]} {
+		for _, private := range []string{g.Lines["osaka"].Key, g.Lines["los-angeles"].Key, g.Links[0], g.Links[1]} {
 			if strings.Contains(html, private) {
 				t.Fatal("失效页面输出了私用配置")
 			}
@@ -74,7 +75,7 @@ func TestIdentityAndSingleClaim(t *testing.T) {
 	s, now := serviceTest(t)
 	codes := map[string]string{}
 	s.mail = func(email, code string) error { codes[email] = code; return nil }
-	a := Action{Op: "create", Request: randomToken(), Kind: "share", End: now.Add(12 * 24 * time.Hour).Unix(), Verified: true}
+	a := Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Request: randomToken(), Kind: "share", End: now.Add(12 * 24 * time.Hour).Unix(), Verified: true}
 	g := mustGrant(t, s, a)
 	if mustGrant(t, s, a).ID != g.ID {
 		t.Fatal("创建重试改变编号")
@@ -155,21 +156,23 @@ func TestIdentityAndSingleClaim(t *testing.T) {
 }
 func TestReceiptsVersionAndRecovery(t *testing.T) {
 	s, now := serviceTest(t)
-	g := mustGrant(t, s, Action{Op: "create", Request: randomToken(), Kind: "share", End: now.Add(10 * 24 * time.Hour).Unix()})
+	g := mustGrant(t, s, Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Request: randomToken(), Kind: "share", End: now.Add(10 * 24 * time.Hour).Unix()})
 	sess := Session{Email: s.cfg.Admin, Verified: now.UnixNano()}
 	report := func(n int, digest string, failed bool) Receipt {
 		*now = now.Add(time.Millisecond)
-		r := Receipt{ID: g.ID, Version: g.Version, Rev: g.Rev, Sequence: now.UnixNano(), DisabledSaved: true, OldExited: true, PortReleased: true, NewReady: g.State == "active", Digest: digest, Failed: failed}
+		ep := s.cfg.Nodes[n]
+		line := g.Lines[ep.ID]
+		r := Receipt{ID: g.ID, NodeID: ep.ID, RetiredVersion: line.RetiredVersion, EdgeRev: g.EdgeRev[roleIndex(ep.Role)], Version: line.Version, Rev: line.Rev, Sequence: now.UnixNano(), DisabledSaved: true, OldExited: true, PortReleased: true, NewReady: g.State == "active", Digest: digest, Failed: failed}
 		if e := s.record(n, r); e != nil {
 			t.Fatal(e)
 		}
 		return r
 	}
 	publish := func() {
-		for n := range locations {
+		for n := range s.cfg.Nodes {
 			report(n, "", false)
 		}
-		for n := range locations {
+		for n := range s.cfg.Nodes {
 			v, e := s.snapshot(n)
 			if e != nil || v.Decisions[0].Artifact == nil {
 				t.Fatal("缺少发布内容", e)
@@ -199,7 +202,7 @@ func TestReceiptsVersionAndRecovery(t *testing.T) {
 	if e = tx.Commit(); e != nil {
 		t.Fatal(e)
 	}
-	originalKeys := g.Keys
+	originalKeys := g.Lines
 	stale := report(0, "old", false)
 	g = mustGrant(t, s, Action{Op: "rotate", Request: randomToken(), ID: g.ID, Expected: g.Rev})
 	publish()
@@ -211,7 +214,7 @@ func TestReceiptsVersionAndRecovery(t *testing.T) {
 	}
 	sess.Verified = now.Add(time.Second).UnixNano()
 	next, e := s.deliver(sess, g.ID)
-	if e != nil || next.Primary == original.Primary || next.Backup == original.Backup || next.End != original.End || g.Keys[0] == originalKeys[0] || g.Keys[1] == originalKeys[1] {
+	if e != nil || next.Primary == original.Primary || next.Backup == original.Backup || next.End != original.End || g.Lines["osaka"].Key == originalKeys["osaka"].Key || g.Lines["los-angeles"].Key == originalKeys["los-angeles"].Key {
 		t.Fatal("换密或截止错误")
 	}
 	if _, e = s.deliver(Session{Email: holder, Verified: sess.Verified}, g.ID); e != nil {
@@ -247,7 +250,7 @@ func TestReceiptsVersionAndRecovery(t *testing.T) {
 func TestGrantNumberSurvivesUpgradeAndPruning(t *testing.T) {
 	s, now := serviceTest(t)
 	create := func(svc *Service) Grant {
-		return mustGrant(t, svc, Action{Op: "create", Kind: "share", Request: randomToken(), End: now.Add(time.Hour).Unix()})
+		return mustGrant(t, svc, Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Kind: "share", Request: randomToken(), End: now.Add(time.Hour).Unix()})
 	}
 	first, kept, last := create(s), create(s), create(s)
 	// 还原旧版数据库，再以已有记录的最大编号初始化新版。
@@ -277,7 +280,7 @@ func TestGrantNumberSurvivesUpgradeAndPruning(t *testing.T) {
 	}
 	defer tx.Rollback()
 	retained, err := loadGrant(tx, kept.ID)
-	if err != nil || retained.Keys != kept.Keys || retained.Links != kept.Links {
+	if err != nil || !maps.Equal(retained.Lines, kept.Lines) || retained.Links != kept.Links {
 		t.Fatal("保留的订阅发生变化")
 	}
 }
@@ -288,7 +291,7 @@ func TestServiceRestart(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g := mustGrant(t, s, Action{Op: "create", Request: randomToken(), Kind: "share", End: time.Now().Add(time.Hour).Unix()})
+	g := mustGrant(t, s, Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Request: randomToken(), Kind: "share", End: time.Now().Add(time.Hour).Unix()})
 	g = mustGrant(t, s, Action{Op: "revoke", ID: g.ID, Request: randomToken(), Expected: g.Rev})
 	s.db.Close()
 	reopened, e := openService(cfg)
@@ -309,6 +312,9 @@ func TestLoopbackFixture(t *testing.T) {
 		t.Skip("仅由隔离联调启动")
 	}
 	cfg := testSettings(dir)
+	if os.Getenv("RELAYGRANT_LAB_THREE") == "1" {
+		cfg.Nodes = append(cfg.Nodes, Endpoint{ID: "singapore", Name: "新加坡", Host: "127.0.0.1", SNI: "localhost", PortBase: 23300, Token: randomToken()})
+	}
 	if value := os.Getenv("RELAYGRANT_TEST_PORT"); value != "" {
 		port, e := strconv.Atoi(value)
 		if e != nil || port < 1024 || port > 65000 {

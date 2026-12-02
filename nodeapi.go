@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -17,31 +18,39 @@ type Artifact struct {
 	Until                  int64
 }
 type Decision struct {
-	ID, State, Key     string
-	Rev, Version, Port int
-	End, Verified      int64
-	Artifact           *Artifact
-	PreserveArtifact   bool `json:",omitempty"`
+	ID, State, Key, NodeID  string
+	RetiredVersion, EdgeRev int
+	Rev, Version, Port      int
+	End, Verified           int64
+	Artifact                *Artifact
+	PreserveArtifact        bool `json:",omitempty"`
 }
 type Snapshot struct {
 	Sequence  int64
 	Decisions []Decision
 }
 type Status struct {
-	Node      string
-	Execution string
-	LastSeen  int64
-	Online    *int
+	Node, ID, Role       string
+	Granted              bool
+	Version              int
+	LastPositive, StopAt int64
+	Execution            string
+	LastSeen             int64
+	Online               *int
 }
 type Summary struct {
 	ID, Kind, Note, State, LastOp                  string
 	End, BackupEnd, InviteEnd                      int64
 	Rev, Version                                   int
 	Bound, Verified, Ready, Contained, BackupReady bool
-	Nodes                                          [2]Status
+	Nodes                                          []Status
+	Scope                                          []string
+	Complete, PrimaryReady, Isolated               bool
+	BackupExpired                                  bool
 }
 type Delivery struct {
 	ID, Primary, Backup, Invite string
+	Scope                       []string
 	End, BackupEnd              int64
 }
 
@@ -79,10 +88,22 @@ func (s *Service) config(g Grant) (string, error) {
 			return "", errInvalid
 		}
 	}
-	p := profile{Mode: "rule", Rules: rules, Groups: []group{{"线路选择", "select", locations[:]}, {"固定出口", "select", locations[:]}, {"国内服务", "select", []string{"DIRECT", "线路选择"}}}}
-	for n, ep := range s.cfg.Nodes {
-		p.Proxies = append(p.Proxies, proxy{locations[n], "hysteria2", ep.Host, ep.PortBase + g.Slot, g.Keys[n], ep.SNI, ep.Fingerprint})
+	p := profile{Mode: "rule", Rules: rules}
+	// 已交付配置按分享保存的线路顺序排列；机房列表重排不改变已有文件。
+	names := []string{}
+	for _, id := range g.Order {
+		ep, exists := s.node(id)
+		if !exists {
+			return "", errInvalid
+		}
+		line := g.Lines[ep.ID]
+		if !line.Enabled {
+			continue
+		}
+		names = append(names, ep.Name)
+		p.Proxies = append(p.Proxies, proxy{ep.Name, "hysteria2", ep.Host, ep.PortBase + g.Slot, "subscriber:" + line.Key, ep.SNI, ep.Fingerprint})
 	}
+	p.Groups = []group{{"线路选择", "select", names}, {"固定出口", "select", names}, {"国内服务", "select", []string{"DIRECT", "线路选择"}}}
 	b, e := json.MarshalIndent(p, "", "  ")
 	return string(b), e
 }
@@ -95,7 +116,7 @@ func (s *Service) artifact(g Grant, n int, content string) Artifact {
 	a.Digest = digest([]byte(fmt.Sprintf("%s\n%d\n%s", a.Token, a.Until, content)))
 	return a
 }
-func receipt(tx *sql.Tx, id string, n int) (Observation, error) {
+func receipt(tx *sql.Tx, id string, n string) (Observation, error) {
 	var o Observation
 	var b []byte
 	err := tx.QueryRow("SELECT body FROM receipts WHERE node=? AND id=?", n, id).Scan(&b)
@@ -108,89 +129,139 @@ func receipt(tx *sql.Tx, id string, n int) (Observation, error) {
 	err = json.Unmarshal(b, &o)
 	return o, err
 }
-func executed(g Grant, n int, r Receipt) bool {
-	return r.Rev == g.nodeRev(n) && r.Version == g.Version && !r.Failed && r.DisabledSaved && r.OldExited && r.PortReleased && (g.State != "active" || r.NewReady)
+func executed(l Line, r Receipt) bool {
+	return r.Rev == l.Rev && r.Version == l.Version && r.RetiredVersion == l.RetiredVersion &&
+		!r.Failed && r.DisabledSaved && r.OldExited && r.PortReleased && (!l.Enabled || r.NewReady)
 }
 func (s *Service) inspect(tx *sql.Tx, g Grant) (Summary, [2]Artifact, bool, error) {
-	sm := Summary{ID: g.ID, LastOp: g.LastOp, Note: g.Note, Kind: g.Kind, State: g.State, Rev: g.Rev, Version: g.Version, End: g.End, BackupEnd: g.BackupEnd, InviteEnd: g.InviteEnd, Verified: g.Invite != "", Bound: g.Holder != ""}
+	sm := Summary{ID: g.ID, Kind: g.Kind, LastOp: g.LastOp, Note: g.Note, State: g.State, Rev: g.Rev, Version: g.Version, End: g.End, BackupEnd: g.BackupEnd, InviteEnd: g.InviteEnd,
+		Verified: g.Invite != "", Bound: g.Holder != "", Scope: []string{}, Nodes: []Status{}, Isolated: true}
 	var arts [2]Artifact
-	both, published := true, true
-	var content string
+	targetReady, allExecuted := true, true
+	content := ""
 	if g.State == "active" {
-		content, _ = s.config(g)
+		var compileErr error
+		content, compileErr = s.config(g)
+		if compileErr != nil && !s.ruleFault.Swap(true) {
+			log.Print("分流规则不可读，仅使用已核实且修订相符的交付文件")
+		} else if compileErr == nil && s.ruleFault.Swap(false) {
+			log.Print("分流规则已恢复")
+		}
 	}
-	freshBoth := true
 	now := s.now().Unix()
-	for n := range locations {
-		r, e := receipt(tx, g.ID, n)
+	sm.BackupExpired = now >= g.BackupEnd
+	for _, id := range g.Order {
+		if ep, ok := s.node(id); ok && g.Lines[id].Enabled {
+			sm.Scope = append(sm.Scope, ep.Name)
+		}
+	}
+	for _, ep := range s.cfg.Nodes {
+		line, known := g.Lines[ep.ID]
+		role := roleIndex(ep.Role)
+		if !known && role < 0 {
+			continue
+		}
+		r, e := receipt(tx, g.ID, ep.ID)
 		if e != nil {
 			return sm, arts, false, e
 		}
-		ok := executed(g, n, r.Receipt)
-		within := r.Seen > 0 && now < min(g.End, r.Seen+int64(grace/time.Second))
-		freshBoth = freshBoth && within
-		both = both && ok
-		status := Status{Node: locations[n], Execution: "待确认", LastSeen: r.Seen}
-		if r.Rev == g.nodeRev(n) && r.Version == g.Version && r.Failed {
-			status.Execution = "执行失败"
+		ok := known && executed(line, r.Receipt)
+		status := Status{ID: ep.ID, Node: ep.Name, Role: ep.Role, Granted: line.Enabled, Version: line.Version, Execution: "待确认", LastSeen: r.Seen, LastPositive: r.LastPositive}
+		if r.Checked > 0 {
+			status.StopAt = min(g.End, r.Checked+int64(grace/time.Second))
 		}
-		if ok {
-			status.Execution = "已确认"
-		}
-		if !within && r.Seen > 0 && (!ok || g.State == "active") && !r.Failed {
-			status.Execution = "已过本地停用时限，待节点确认"
-		}
-		if ok && now-r.Seen < 30 && within {
-			status.Online = r.Online
-		}
-		sm.Nodes[n] = status
-		if g.State == "active" {
-			if content != "" {
-				arts[n] = s.artifact(g, n, content)
+		fresh := status.StopAt > now
+		if known {
+			allExecuted = allExecuted && ok
+			if line.Enabled {
+				targetReady = targetReady && ok && fresh
 			}
-			matches := content != "" && arts[n].Digest == r.Digest
-			published = published && matches
-			if n == losAngeles {
-				sm.BackupReady = ok && within && matches && g.PublishedVersion == g.Version && g.PublishedDigest == digest([]byte(content))
+			switch {
+			case r.Failed && r.Rev == line.Rev && r.Version == line.Version:
+				status.Execution = "执行失败"
+			case ok && (!line.Enabled || fresh):
+				status.Execution = "已确认"
+			case status.StopAt > 0 && !fresh:
+				status.Execution = "已过本地停用时限，待节点确认"
 			}
+			if ok && fresh && now-r.Seen < 30 {
+				status.Online = r.Online
+			}
+			sm.Nodes = append(sm.Nodes, status)
+		}
+		if role < 0 {
+			continue
+		}
+		if g.State == "active" && content != "" {
+			arts[role] = s.artifact(g, role, content)
+		} else if g.State == "active" && g.PublishedFor[role] == g.Version && g.PublishedAt[role] == g.EdgeRev[role] {
+			old := g.PublishedFiles[role]
+			if old.Content != "" && old.Token == g.Links[role] && old == s.artifact(g, role, old.Content) {
+				arts[role] = old
+			}
+		}
+		expected := arts[role].Digest
+		isolated := !r.Failed && r.EdgeRev == g.EdgeRev[role] && r.Digest == expected && (g.State != "active" || expected != "")
+		sm.Isolated = sm.Isolated && isolated
+		available := isolated && expected != "" && now < arts[role].Until && now < r.Seen+int64(grace/time.Second)
+		if role == 0 {
+			sm.PrimaryReady = available
 		} else {
-			published = published && r.Digest == ""
+			sm.BackupReady = available
 		}
 	}
-	sm.Ready = g.State == "active" && s.now().Unix() < g.End && both && published && freshBoth
-	sm.Contained = g.State != "active" && both && published
-	return sm, arts, both, nil
+	// 已经发布并核实的同一文件，可在未过期的独立入口重新取回。
+	published := g.PublishedVersion == g.Version && ((sm.PrimaryReady && g.PublishedDigest == digest([]byte(arts[0].Content))) || (sm.BackupReady && g.PublishedDigest == digest([]byte(arts[1].Content))))
+	sm.Ready = g.State == "active" && len(sm.Scope) > 0 && (targetReady || published) && (sm.PrimaryReady || sm.BackupReady)
+	sm.Contained = g.State != "active" && allExecuted && sm.Isolated
+	sm.Complete = allExecuted && sm.Isolated
+	return sm, arts, targetReady && len(sm.Scope) > 0, nil
 }
 func (s *Service) snapshot(n int) (Snapshot, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Snapshot{}, err
+	tx, e := s.db.Begin()
+	if e != nil {
+		return Snapshot{}, e
 	}
 	defer tx.Rollback()
 	now := s.now()
-	if err = expire(tx, now.Unix()); err != nil {
-		return Snapshot{}, err
+	if e = expire(tx, now.Unix()); e != nil {
+		return Snapshot{}, e
 	}
-	list, err := grants(tx)
-	if err != nil {
-		return Snapshot{}, err
+	list, e := grants(tx)
+	if e != nil {
+		return Snapshot{}, e
 	}
+	ep := s.cfg.Nodes[n]
+	role := roleIndex(ep.Role)
 	out := Snapshot{Sequence: now.UnixNano(), Decisions: []Decision{}}
 	for _, g := range list {
 		if g.Released {
 			continue
 		}
-		_, art, both, e := s.inspect(tx, g)
-		if e != nil {
-			return out, e
+		l, known := g.Lines[ep.ID]
+		if !known && role < 0 {
+			continue
 		}
-		d := Decision{ID: g.ID, State: g.State, Rev: g.nodeRev(n), Version: g.Version, Key: g.Keys[n], Port: s.cfg.Nodes[n].PortBase + g.Slot, End: g.End, Verified: now.Unix()}
-		if g.State == "active" {
-			a := art[n]
-			switch {
-			case a.Content == "":
-				d.PreserveArtifact = true
-			case both || (n == losAngeles && g.OsakaRevision != 0 && g.PublishedVersion == g.Version && g.PublishedDigest == digest([]byte(a.Content))):
+		d := Decision{ID: g.ID, NodeID: ep.ID, Port: ep.PortBase + g.Slot, End: g.End, Verified: now.Unix(), State: "edge", Rev: 1, Version: 1}
+		if known {
+			d.Rev, d.Version, d.RetiredVersion = l.Rev, l.Version, l.RetiredVersion
+			d.State = "removed"
+			if l.Enabled {
+				d.State = "active"
+				d.Key = l.Key
+			}
+		}
+		if g.State != "active" {
+			d.State = g.State
+		}
+		if role >= 0 {
+			d.EdgeRev = g.EdgeRev[role]
+			_, arts, ready, err := s.inspect(tx, g)
+			if err != nil {
+				return out, err
+			}
+			a := arts[role]
+			if a.Content != "" && (ready || g.PublishedVersion == g.Version && g.PublishedDigest == digest([]byte(a.Content))) {
 				d.Artifact = &a
 			}
 		}
@@ -199,6 +270,10 @@ func (s *Service) snapshot(n int) (Snapshot, error) {
 	return out, tx.Commit()
 }
 func (s *Service) record(n int, r Receipt) error {
+	ep := s.cfg.Nodes[n]
+	if r.NodeID != ep.ID {
+		return errConflict
+	}
 	tx, e := s.db.Begin()
 	if e != nil {
 		return e
@@ -208,49 +283,57 @@ func (s *Service) record(n int, r Receipt) error {
 	if e != nil {
 		return e
 	}
-	if r.Rev != g.nodeRev(n) || r.Version != g.Version {
+	l, known := g.Lines[ep.ID]
+	role := roleIndex(ep.Role)
+	if !known && role < 0 {
 		return errConflict
 	}
-	old, e := receipt(tx, g.ID, n)
-	if e != nil {
-		return e
+	if known && (r.Rev != l.Rev || r.Version != l.Version || r.RetiredVersion != l.RetiredVersion) {
+		return errConflict
+	}
+	if role >= 0 && r.EdgeRev != g.EdgeRev[role] {
+		return errConflict
 	}
 	if r.Sequence <= 0 || r.Sequence > s.now().Add(2*time.Second).UnixNano() {
 		return errInvalid
 	}
+	old, e := receipt(tx, g.ID, ep.ID)
+	if e != nil {
+		return e
+	}
 	if r.Sequence <= old.Sequence {
 		return nil
 	}
-	// 延迟的观测只代表采样时刻，不刷新当前在线状态。
-	o := Observation{Receipt: r, Seen: time.Unix(0, r.Sequence).Unix()}
+	o := Observation{Receipt: r, Seen: time.Unix(0, r.Sequence).Unix(), Checked: old.Checked, LastPositive: old.LastPositive}
+	if known && l.Enabled && executed(l, r) {
+		o.Checked = o.Seen
+		if r.Online != nil && *r.Online > 0 {
+			o.LastPositive = o.Seen
+		}
+	}
 	b, e := json.Marshal(o)
 	if e != nil {
 		return e
 	}
-	_, e = tx.Exec("INSERT INTO receipts VALUES(?,?,?) ON CONFLICT(node,id) DO UPDATE SET body=excluded.body", n, g.ID, b)
+	_, e = tx.Exec("INSERT INTO receipts VALUES(?,?,?) ON CONFLICT(node,id) DO UPDATE SET body=excluded.body", ep.ID, g.ID, b)
 	if e != nil {
 		return e
 	}
 	if !g.Released {
-		sm, art, _, err := s.inspect(tx, g)
-		if err != nil {
-			return err
+		sm, arts, _, e := s.inspect(tx, g)
+		if e != nil {
+			return e
 		}
 		if sm.Contained {
 			g.Released = true
-			if err = saveGrant(tx, g); err != nil {
-				return err
-			}
 		}
-		if sm.Ready {
-			hash := digest([]byte(art[n].Content))
-			if g.PublishedVersion != g.Version || g.PublishedDigest != hash {
-				g.PublishedVersion = g.Version
-				g.PublishedDigest = hash
-				if err = saveGrant(tx, g); err != nil {
-					return err
-				}
-			}
+		if sm.Ready && role >= 0 && arts[role].Content != "" && !r.Failed && r.Digest == arts[role].Digest {
+			g.PublishedVersion = g.Version
+			g.PublishedDigest = digest([]byte(arts[role].Content))
+			g.PublishedFiles[role], g.PublishedAt[role], g.PublishedFor[role] = arts[role], g.EdgeRev[role], g.Version
+		}
+		if e = saveGrant(tx, g); e != nil {
+			return e
 		}
 	}
 	return tx.Commit()
@@ -265,6 +348,23 @@ func (s *Service) nodeAPI(w http.ResponseWriter, r *http.Request) {
 	if n < 0 {
 		fail(w, errAccess)
 		return
+	}
+	if r.Method == "GET" || r.Method == "POST" {
+		boot, process := r.Header.Get("X-Relaygrant-Boot"), r.Header.Get("X-Relaygrant-Process")
+		if len(boot) > 64 || len(process) > 32 {
+			fail(w, errInvalid)
+			return
+		}
+		now := s.now().Unix()
+		_, err := s.db.Exec(`INSERT INTO node_activity(node,seen,boot,process,event,changed) VALUES(?,?,?,?,?,?)
+          ON CONFLICT(node) DO UPDATE SET seen=MAX(seen,excluded.seen), boot=excluded.boot, process=excluded.process,
+          event=CASE WHEN excluded.boot='' THEN '启动身份待核实' WHEN boot!=excluded.boot THEN '整机已重新启动' WHEN process!=excluded.process THEN '同步程序已重新启动' ELSE event END,
+          changed=CASE WHEN boot!=excluded.boot OR process!=excluded.process THEN excluded.changed ELSE changed END`,
+			s.cfg.Nodes[n].ID, now, boot, process, "首次同步", now)
+		if err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	switch r.Method {
 	case "GET":

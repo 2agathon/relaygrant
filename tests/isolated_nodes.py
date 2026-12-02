@@ -63,12 +63,15 @@ class Browser:
         return next(g for g in self.call("list")["Grants"] if g["ID"] == gid)
 
     def change(self, op, gid="", **fields):
+        if op == "create" and "Scope" not in fields:
+            fields["Scope"] = ["osaka", "los-angeles"]
         rev = self.grant(gid)["Rev"] if gid else 0
         return self.call("change", dict(Op=op, ID=gid, Expected=rev, Request=secrets.token_hex(16), **fields))
 
     def delivery(self, gid):
         def ready():
-            return self.grant(gid)["Ready"]
+            view = self.grant(gid)
+            return view["Ready"] and view["PrimaryReady"] and view["BackupReady"]
         wait(ready, 35)
         return self.call("delivery?id=" + gid)
 
@@ -206,7 +209,7 @@ def launch_lab(stack, echo_ports):
     (hooks/"sitecustomize.py").write_text("import time\nfrom pathlib import Path\nreal=time.time\ndef clock():\n try: return real()+int(Path('/var/lib/rg-lab/offset').read_text())\n except FileNotFoundError: return real()\ntime.time=clock\n")
     for i,name in enumerate(NAMES):
         cfg=dict(directory="/var/lib/relaygrant-"+name,binary=str(TOOLS/"hysteria"),cert=str(ROOT/"cert.pem"),key=str(ROOT/"key.pem"),
-                 token=settings["Nodes"][i]["Token"],manager=BASE,edge_port=21511+i,port_min=23100+100*i,port_max=23123+100*i,
+                 node_id=settings["Nodes"][i]["ID"],token=settings["Nodes"][i]["Token"],manager=BASE,edge_port=21511+i,port_min=23100+100*i,port_max=23123+100*i,
                  bind="127.0.0.1",sni="localhost",lab_echo_ports=echo_ports,unit="relaygrant-grant-"+name)
         cfgpath=ROOT/(name+".json");cfgpath.write_text(json.dumps(cfg))
         for source,target in [("relaygrant-node.service","relaygrant-"+name+".service"),("relaygrant-grant@.service",cfg["unit"]+"@.service")]:

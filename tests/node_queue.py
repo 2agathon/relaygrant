@@ -19,7 +19,7 @@ class NodeQueueTest(unittest.TestCase):
     def test_slow_batch_keeps_issued_time_and_prioritizes_revocation(self):
         with tempfile.TemporaryDirectory() as root:
             cfg = {"directory": root, "port_min": 22000, "port_max": 22050, "bind": "127.0.0.1",
-                   "edge_port": 0, "local_children": True}
+                   "edge_port": 0, "local_children": True, "token": "queue-test-node"}
             tick = [1000]
             seq = tick[0] * 10**9
             def decision(n, state):
@@ -35,6 +35,8 @@ class NodeQueueTest(unittest.TestCase):
             def slow_stop(_self, _id):
                 tick[0] += 35
             with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(agent, "boot_id", return_value="queue-fixture"))
+                stack.enter_context(mock.patch.object(agent, "boot_seconds", lambda: float(tick[0])))
                 stack.enter_context(mock.patch.object(agent,"exchange",exchange))
                 stack.enter_context(mock.patch.object(agent.time,"time",lambda: tick[0]))
                 stack.enter_context(mock.patch.object(agent.Supervisor,"stop",slow_stop))

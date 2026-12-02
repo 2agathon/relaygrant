@@ -1,5 +1,6 @@
 # 本机实施记录和运行时凭据
 /.ai/plans/first-release.md
+/.ai/plans/scoped-grant-release.md
 .env
 .env.local
 *.dpapi

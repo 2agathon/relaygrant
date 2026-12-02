@@ -1,4 +1,4 @@
-"""用真实 Chromium 对照图册操作产品。仅两个节点的回执由测试夹具控制。"""
+"""供 v1.0.0 的测试二进制与冻结图册使用。当前版本的浏览器入口为 scoped_browser.py。"""
 import argparse
 import hashlib
 import http.cookiejar

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -31,28 +33,40 @@ const (
 	losAngeles = 1
 )
 
-var locations = [2]string{"大阪", "洛杉矶"}
-
 type Endpoint struct {
-	Host, SNI, BaseURL, Token, Fingerprint string
-	PortBase                               int
+	ID, Name, Role, Host, SNI, BaseURL, Token, Fingerprint string
+	PortBase                                               int
 }
 type Settings struct {
 	GmailCredentialsFile                                                                                                 string
 	Listen, Database, Admin, Pepper, PublicURL, MailHost, MailFrom, MailUser, MailPassword, RuleFile, RetirementEvidence string
-	Nodes                                                                                                                [2]Endpoint
+	Nodes                                                                                                                []Endpoint
 	Slots                                                                                                                int
 }
 type Grant struct {
 	ID, Kind, Note, Holder, Invite, LastOp                  string
 	Start, End, InviteEnd, BackupEnd, Changed, RecoverAfter int64
-	Rev, Version, Slot, OsakaRevision, PublishedVersion     int
+	Rev, Version, Slot, PublishedVersion                    int
 	PublishedDigest                                         string
+	PublishedFiles                                          [2]Artifact
+	PublishedAt, PublishedFor                               [2]int
+	IssuedBy                                                [2]string
 	Released                                                bool
 	State                                                   string
-	Keys, Links                                             [2]string
+	Links                                                   [2]string
+	Order                                                   []string
+	Lines                                                   map[string]Line
+	EdgeRev                                                 [2]int
 }
+type Line struct {
+	Enabled                      bool
+	Key                          string
+	Rev, Version, RetiredVersion int
+}
+
 type Receipt struct {
+	NodeID                                           string
+	RetiredVersion, EdgeRev                          int
 	ID                                               string
 	Rev, Version                                     int
 	Sequence                                         int64
@@ -63,19 +77,22 @@ type Receipt struct {
 }
 type Observation struct {
 	Receipt
-	Seen int64
+	Seen, Checked, LastPositive int64
 }
 type Action struct {
 	Op, ID, Request, Kind, Note string
 	End                         int64
+	Scope                       []string
+	Node, Edge                  string
 	Expected                    int
 	Verified                    bool
 }
 type Service struct {
-	db   *sql.DB
-	cfg  Settings
-	now  func() time.Time
-	mail func(string, string) error
+	ruleFault atomic.Bool
+	db        *sql.DB
+	cfg       Settings
+	now       func() time.Time
+	mail      func(string, string) error
 }
 
 func randomToken() string {
@@ -108,7 +125,8 @@ func openService(cfg Settings) (*Service, error) {
  SELECT 1,COALESCE(MAX(CAST(substr(id,4) AS INTEGER)),0) FROM grants WHERE 1
  ON CONFLICT(singleton) DO UPDATE SET last_id=MAX(last_id,excluded.last_id);
  CREATE TABLE IF NOT EXISTS requests(k TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, grantid TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS receipts(node INTEGER,id TEXT,body BLOB NOT NULL, PRIMARY KEY(node,id));
+ CREATE TABLE IF NOT EXISTS receipts(node TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL, PRIMARY KEY(node,id));
+ CREATE TABLE IF NOT EXISTS node_activity(node TEXT PRIMARY KEY, seen INTEGER NOT NULL, boot TEXT NOT NULL, process TEXT NOT NULL, event TEXT NOT NULL, changed INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS codes(email TEXT PRIMARY KEY,hash TEXT,expires INTEGER,attempts INTEGER,sent INTEGER);
  CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,email TEXT NOT NULL,verified INTEGER,expires INTEGER);
  CREATE TABLE IF NOT EXISTS mailbudget(window INTEGER PRIMARY KEY, n INTEGER);
@@ -118,6 +136,40 @@ func openService(cfg Settings) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{db: db, cfg: cfg, now: time.Now}
+	tx, err := db.Begin()
+	if err == nil {
+		var existing []Grant
+		existing, err = grants(tx)
+		for _, g := range existing {
+			if g.Released {
+				continue
+			}
+			if len(g.Lines) == 0 {
+				err = errors.New("已有订阅缺少节点身份，请核对数据库路径")
+				break
+			}
+			for id := range g.Lines {
+				if _, ok := s.node(id); !ok {
+					err = errors.New("已有订阅仍引用配置中缺少的节点")
+					break
+				}
+			}
+			for _, ep := range cfg.Nodes {
+				if role := roleIndex(ep.Role); role >= 0 && g.IssuedBy[role] != ep.ID {
+					err = errors.New("现有订阅仍依赖原下载节点，请先完成入口隔离")
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		tx.Rollback()
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.mail = s.sendMail
 	if cfg.GmailCredentialsFile != "" {
 		sender, err := openGmailSender(cfg)
@@ -185,12 +237,7 @@ func expire(tx *sql.Tx, now int64) error {
 	}
 	for _, g := range list {
 		if g.State == "active" && now >= g.End {
-			g.State = "expired"
-			g.OsakaRevision = 0
-			g.Rev++
-			g.Changed = now
-			g.Keys = [2]string{}
-			g.Links = [2]string{}
+			g.disable("expired", now)
 			if err = saveGrant(tx, g); err != nil {
 				return err
 			}
@@ -274,7 +321,23 @@ func (s *Service) change(a Action) (Grant, error) {
 			g.Invite = randomToken()
 			g.InviteEnd = min(a.End, now+86400)
 		}
-		g.newKeys(now)
+		g.Lines = make(map[string]Line)
+		if len(a.Scope) == 0 {
+			return g, errInvalid
+		}
+		for _, id := range a.Scope {
+			if _, ok := s.node(id); !ok || g.Lines[id].Enabled {
+				return g, errInvalid
+			}
+			g.enable(id)
+			g.Order = append(g.Order, id)
+		}
+		g.issueLinks(now)
+		for _, ep := range s.cfg.Nodes {
+			if role := roleIndex(ep.Role); role >= 0 {
+				g.IssuedBy[role] = ep.ID
+			}
+		}
 	} else {
 		g, err = loadGrant(tx, a.ID)
 		if err != nil {
@@ -284,47 +347,83 @@ func (s *Service) change(a Action) (Grant, error) {
 			return g, errConflict
 		}
 		switch a.Op {
-		case "rotate":
-			g.OsakaRevision = 0
-			if g.Invite != "" && g.Holder == "" {
-				g.Invite = randomToken()
-				g.InviteEnd = min(g.End, now+86400)
+		case "scope":
+			if err = s.updateScope(tx, &g, a.Scope, now); err != nil {
+				return g, err
 			}
-			g.Version++
+		case "rotate":
+			targets := a.Scope
+			if a.Node != "" {
+				if len(targets) > 0 {
+					return g, errInvalid
+				}
+				targets = []string{a.Node}
+			}
+			specific := len(targets) > 0
+			chosen := map[string]bool{}
+			for _, id := range targets {
+				if chosen[id] || !g.Lines[id].Enabled {
+					return g, errInvalid
+				}
+				chosen[id] = true
+			}
 			g.Rev++
-			g.newKeys(now)
-			g.RecoverAfter = s.now().UnixNano()
+			for id, line := range g.Lines {
+				if line.Enabled && (!specific || chosen[id]) {
+					g.enable(id)
+				}
+			}
+			g.reissue(now, s.now().UnixNano())
 		case "revoke":
-			g.OsakaRevision = 0
-			g.State = "revoked"
-			g.Rev++
-			g.Keys = [2]string{}
-			g.Links = [2]string{}
+			g.disable("revoked", now)
 		case "extend":
 			if a.End <= g.End || a.End > now+10*365*86400 {
 				return g, errInvalid
 			}
-			g.OsakaRevision = 0
 			g.End = a.End
 			g.Rev++
+			for id, line := range g.Lines {
+				if line.Enabled {
+					line.Rev = g.Rev
+					g.Lines[id] = line
+				}
+			}
+			for i := range g.EdgeRev {
+				g.EdgeRev[i] = g.Rev
+			}
 		case "note":
 			g.Note = a.Note
-		case "backup":
-			if g.Version != g.PublishedVersion {
-				return g, errPending
-			}
-			if g.OsakaRevision == 0 {
-				g.OsakaRevision = g.Rev
-			}
-			g.BackupEnd = min(g.End, now+int64(linkLife/time.Second))
-			g.Links[losAngeles] = randomToken()
 			g.Rev++
+		case "backup", "replace-link":
+			role := 1
+			if a.Op == "replace-link" {
+				g.RecoverAfter = s.now().UnixNano()
+				switch a.Edge {
+				case "primary":
+					role = 0
+				case "backup":
+					role = 1
+				default:
+					return g, errInvalid
+				}
+			}
+			if role == 1 {
+				g.BackupEnd = min(g.End, now+int64(linkLife/time.Second))
+			}
+			g.Rev++
+			g.Links[role] = randomToken()
+			g.EdgeRev[role] = g.Rev
 		default:
 			return g, errInvalid
 		}
 	}
 	g.Changed = now
 	g.LastOp = a.Op
+	for i := range g.PublishedFiles {
+		if g.PublishedAt[i] != g.EdgeRev[i] || g.State != "active" {
+			g.PublishedFiles[i] = Artifact{}
+		}
+	}
 	if err = saveGrant(tx, g); err != nil {
 		return g, err
 	}
@@ -334,18 +433,135 @@ func (s *Service) change(a Action) (Grant, error) {
 	}
 	return g, tx.Commit()
 }
-func (g Grant) nodeRev(n int) int {
-	if n == osaka && g.OsakaRevision > 0 {
-		return g.OsakaRevision
+func (s *Service) node(id string) (Endpoint, bool) {
+	for _, ep := range s.cfg.Nodes {
+		if ep.ID == id {
+			return ep, true
+		}
 	}
-	return g.Rev
+	return Endpoint{}, false
 }
-func (g *Grant) newKeys(now int64) {
-	for n := range g.Keys {
-		g.Keys[n] = randomToken()
-		g.Links[n] = randomToken()
+func roleIndex(role string) int {
+	switch role {
+	case "primary":
+		return 0
+	case "backup":
+		return 1
 	}
+	return -1
+}
+func (g *Grant) enable(id string) {
+	old := g.Lines[id]
+	g.Lines[id] = Line{Enabled: true, Key: randomToken(), Rev: g.Rev,
+		Version: old.Version + 1, RetiredVersion: old.Version}
+}
+func (g *Grant) issueLinks(now int64) {
+	g.Links = [2]string{randomToken(), randomToken()}
+	g.EdgeRev = [2]int{g.Rev, g.Rev}
 	g.BackupEnd = min(g.End, now+int64(linkLife/time.Second))
+}
+func (g *Grant) reissue(now, verifiedAfter int64) {
+	g.Version++
+	g.issueLinks(now)
+	g.RecoverAfter = verifiedAfter
+	if g.Invite != "" && g.Holder == "" {
+		g.Invite = randomToken()
+		g.InviteEnd = min(g.End, now+86400)
+	}
+}
+func (g *Grant) remove(id string) {
+	line := g.Lines[id]
+	line.Enabled = false
+	line.Key = ""
+	line.Rev = g.Rev
+	line.RetiredVersion = line.Version
+	g.Lines[id] = line
+}
+func (g *Grant) disable(state string, now int64) {
+	g.State = state
+	g.Rev++
+	g.Changed = now
+	g.Links = [2]string{}
+	g.EdgeRev = [2]int{g.Rev, g.Rev}
+	for id, line := range g.Lines {
+		if line.Enabled {
+			g.remove(id)
+		}
+	}
+}
+func (s *Service) updateScope(tx *sql.Tx, g *Grant, ids []string, now int64) error {
+	if len(ids) == 0 {
+		return errInvalid
+	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if _, ok := s.node(id); !ok || wanted[id] {
+			return errInvalid
+		}
+		wanted[id] = true
+	}
+	added, removed := false, false
+	for _, id := range ids {
+		old, known := g.Lines[id]
+		if old.Enabled {
+			continue
+		}
+		added = true
+		if known {
+			status, _, _, e := s.inspect(tx, *g)
+			if e != nil {
+				return e
+			}
+			if !status.Isolated {
+				return errPending
+			}
+			r, e := receipt(tx, g.ID, id)
+			if e != nil {
+				return e
+			}
+			if !executed(old, r.Receipt) {
+				return errPending
+			}
+		}
+	}
+	for id, line := range g.Lines {
+		if line.Enabled && !wanted[id] {
+			removed = true
+		}
+	}
+	if !added && !removed {
+		return errInvalid
+	}
+	g.Rev++
+	for id, line := range g.Lines {
+		if line.Enabled && !wanted[id] {
+			g.remove(id)
+		}
+	}
+	for _, id := range ids {
+		if !g.Lines[id].Enabled {
+			g.enable(id)
+		}
+	}
+	// 保留已交付配置中的顺序，新增加的线路按这次明确选择的先后追加。
+	order := make([]string, 0, len(ids))
+	for _, id := range g.Order {
+		if wanted[id] {
+			order = append(order, id)
+		}
+	}
+	for _, id := range ids {
+		if !slices.Contains(order, id) {
+			order = append(order, id)
+		}
+	}
+	g.Order = order
+	if added {
+		g.reissue(now, s.now().UnixNano())
+	} else {
+		g.EdgeRev = [2]int{g.Rev, g.Rev}
+	}
+	return nil
 }
 func (s *Service) claim(invite, email string) (string, error) {
 	if invite == "" || email == "" {

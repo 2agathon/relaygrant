@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -83,7 +84,7 @@ func (s *Service) summaryList(sess Session) ([]Summary, error) {
 		}
 		if sess.Email != s.cfg.Admin {
 			sm.Note = ""
-			sm.Nodes = [2]Status{}
+			sm.Nodes = []Status{}
 			if sm.LastOp != "backup" {
 				sm.LastOp = ""
 			}
@@ -115,21 +116,27 @@ func (s *Service) deliver(sess Session, id string) (Delivery, error) {
 	if e != nil {
 		return Delivery{}, e
 	}
-	if !sm.Ready && !sm.BackupReady {
+	if !sm.Ready {
 		return Delivery{}, errPending
 	}
-	out := Delivery{ID: g.ID, End: g.End, BackupEnd: g.BackupEnd}
+	out := Delivery{ID: g.ID, End: g.End, BackupEnd: g.BackupEnd, Scope: sm.Scope}
 	if g.Invite != "" && g.Holder == "" {
 		if s.now().Unix() >= g.InviteEnd {
 			return out, errMissing
 		}
 		out.Invite = s.cfg.PublicURL + "/?invite=" + url.QueryEscape(g.Invite)
 	} else {
-		if sm.Ready {
-			out.Primary = s.cfg.Nodes[osaka].BaseURL + "/d/" + g.Links[osaka]
-		}
-		if s.now().Unix() < g.BackupEnd {
-			out.Backup = s.cfg.Nodes[losAngeles].BaseURL + "/d/" + g.Links[losAngeles]
+		for _, ep := range s.cfg.Nodes {
+			switch ep.Role {
+			case "primary":
+				if sm.PrimaryReady {
+					out.Primary = ep.BaseURL + "/d/" + g.Links[0]
+				}
+			case "backup":
+				if sm.BackupReady {
+					out.Backup = ep.BaseURL + "/d/" + g.Links[1]
+				}
+			}
 		}
 	}
 	return out, nil
@@ -168,7 +175,7 @@ func (s *Service) expiredBackup(w http.ResponseWriter, r *http.Request) {
 			}
 			page.Title, page.ID = "备用地址已过期", g.ID
 			page.Anonymous = g.Kind == "share" && g.Holder == ""
-			page.Lead = "备用地址已经到期。已导入配置的设备仍可在授权有效期内切换到洛杉矶。"
+			page.Lead = "备用地址已经到期。已导入的设备仍可使用配置中获准的线路。"
 			if g.Kind == "personal" {
 				page.Lead = "请使用管理账号重新验证，并为个人订阅签发新的备用地址。"
 			}
@@ -183,7 +190,7 @@ func (s *Service) expiredBackup(w http.ResponseWriter, r *http.Request) {
 func (s *Service) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /d/{token}", s.expiredBackup)
-	mux.HandleFunc("/node/v1/sync", s.nodeAPI)
+	mux.HandleFunc("/node/v2/sync", s.nodeAPI)
 	mux.HandleFunc("GET /api/invitation", func(w http.ResponseWriter, r *http.Request) {
 		token := r.URL.Query().Get("token")
 		if len(token) != 43 {
@@ -214,11 +221,18 @@ func (s *Service) routes() http.Handler {
 					json.NewEncoder(w).Encode(map[string]string{"Error": "领取邀请已过期", "ID": g.ID})
 					return
 				}
+				names := []string{}
+				for _, id := range g.Order {
+					if ep, ok := s.node(id); ok && g.Lines[id].Enabled {
+						names = append(names, ep.Name)
+					}
+				}
 				reply(w, struct {
+					Scope          []string
 					ID             string
 					Bound          bool
 					InviteEnd, End int64
-				}{g.ID, g.Holder != "", g.InviteEnd, g.End}, nil)
+				}{names, g.ID, g.Holder != "", g.InviteEnd, g.End}, nil)
 				return
 			}
 		}
@@ -276,7 +290,12 @@ func (s *Service) routes() http.Handler {
 				}
 			}
 			var facts [2]Status
-			for i, name := range locations {
+			for _, ep := range s.cfg.Nodes {
+				i := roleIndex(ep.Role)
+				if i < 0 {
+					continue
+				}
+				name := ep.Name
 				facts[i] = Status{Node: name, Execution: "待确认"}
 				if retired[i] {
 					facts[i].Execution = "退出已确认"
@@ -302,10 +321,16 @@ func (s *Service) routes() http.Handler {
 			reply(w, digest(b)[:12], nil)
 		case "GET /api/list":
 			v, e := s.summaryList(sess)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			registry, e := s.registry(sess)
 			reply(w, struct {
-				Admin  bool
-				Grants []Summary
-			}{sess.Email == s.cfg.Admin, v}, e)
+				Admin    bool
+				Grants   []Summary
+				Registry []NodeInfo
+			}{sess.Email == s.cfg.Admin, v, registry}, e)
 		case "POST /api/claim":
 			var a authInput
 			if e = decode(w, r, &a); e != nil {
@@ -346,7 +371,7 @@ func (s *Service) routes() http.Handler {
 			fail(w, errMissing)
 		}
 	})
-	for _, file := range []string{"index.html", "style.css", "app.js", "views.js"} {
+	for _, file := range []string{"index.html", "style.css", "app.js", "views.js", "workspace.js"} {
 		path := "/" + file
 		if file == "index.html" {
 			path = "/{$}"
@@ -357,7 +382,7 @@ func (s *Service) routes() http.Handler {
 				fail(w, e)
 				return
 			}
-			typ := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "views.js": "text/javascript", "style.css": "text/css"}[file]
+			typ := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "views.js": "text/javascript", "workspace.js": "text/javascript", "style.css": "text/css"}[file]
 			w.Header().Set("Content-Type", typ+"; charset=utf-8")
 			_, _ = w.Write(b)
 		})
@@ -376,6 +401,39 @@ func (s *Service) routes() http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 }
+
+var nodeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+type NodeInfo struct {
+	ID, Name, Role, Event string
+	Changed               int64
+	Seen                  int64
+}
+
+func (s *Service) registry(session Session) ([]NodeInfo, error) {
+	if session.Email != s.cfg.Admin {
+		return nil, nil
+	}
+	rows, e := s.db.Query("SELECT node,seen,event,changed FROM node_activity")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	seen := map[string]NodeInfo{}
+	for rows.Next() {
+		var id string
+		var v NodeInfo
+		if e := rows.Scan(&id, &v.Seen, &v.Event, &v.Changed); e != nil {
+			return nil, e
+		}
+		seen[id] = v
+	}
+	result := []NodeInfo{}
+	for _, ep := range s.cfg.Nodes {
+		result = append(result, NodeInfo{ID: ep.ID, Name: ep.Name, Role: ep.Role, Seen: seen[ep.ID].Seen, Event: seen[ep.ID].Event, Changed: seen[ep.ID].Changed})
+	}
+	return result, rows.Err()
+}
 func validBase(raw string) bool {
 	u, e := url.Parse(raw)
 	if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
@@ -392,12 +450,27 @@ func (s Settings) validate() error {
 	if e != nil || !net.ParseIP(listen).IsLoopback() {
 		return errInvalid
 	}
+	if len(s.Nodes) < 1 {
+		return errInvalid
+	}
+	ids, names, tokens, roles, urls := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, n := range s.Nodes {
-		if len(n.Token) < 32 || n.Host == "" || n.SNI == "" || n.PortBase < 1024 || n.PortBase+s.Slots-1 > 65535 || !validBase(n.BaseURL) {
+		if !nodeID.MatchString(n.ID) || ids[n.ID] || n.Name == "" || len(n.Name) > 80 || names[n.Name] ||
+			n.Name == "DIRECT" || n.Name == "REJECT" || n.Name == "线路选择" || n.Name == "固定出口" || n.Name == "国内服务" ||
+			len(n.Token) < 32 || tokens[n.Token] || n.Host == "" || n.SNI == "" || n.PortBase < 1024 || n.PortBase+s.Slots-1 > 65535 {
+			return errInvalid
+		}
+		ids[n.ID], names[n.Name], tokens[n.Token] = true, true, true
+		if n.Role != "" {
+			if roleIndex(n.Role) < 0 || roles[n.Role] || urls[n.BaseURL] || !validBase(n.BaseURL) {
+				return errInvalid
+			}
+			roles[n.Role], urls[n.BaseURL] = true, true
+		} else if n.BaseURL != "" {
 			return errInvalid
 		}
 	}
-	if s.Nodes[0].Token == s.Nodes[1].Token || s.Nodes[0].BaseURL == s.Nodes[1].BaseURL {
+	if !roles["primary"] || !roles["backup"] {
 		return errInvalid
 	}
 	if s.MailHost != "" {

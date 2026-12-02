@@ -137,3 +137,39 @@ main.public form .actions button {width:100%}
  .authform {min-height:0;padding:22px;align-items:stretch}.authform h1 {font-size:22px}
  .listpage {padding:23px 19px}
 }
+
+/* 工作台沿用首发图册的产品画面。 */
+.appbar .brand{margin-right:12px}.appbar{height:57px;padding:0 clamp(14px,2.3vw,28px);gap:17px}.tabs{align-self:stretch}.who{margin-left:auto;font-size:12px;color:#474c5c;padding:7px;border:1px solid #d0d1c9;border-radius:6px}.layout{min-height:455px;display:grid;grid-template-columns:minmax(132px,20.5%) minmax(0,1fr)}
+.sider{background:linear-gradient(130deg,#f2f2eb,#ecece5);border-right:1px solid #d4d4ca;padding:23px 10px}.rail-title{display:block;padding:0 9px 10px;color:#595f69;font-size:12px}.railitem{display:flex;align-items:baseline;justify-content:space-between;gap:6px;padding:8px 9px;margin-bottom:5px;border:1px solid transparent;border-radius:6px;color:var(--graphite);font-size:13px}.railitem b{font-weight:600}.railitem small{font-size:10.5px;color:#5c626e}.railitem.sel{background:#e4e6f1;border-color:#bfc4d7;box-shadow:inset 3px 0 #465386;color:var(--primary)}
+.content{padding:clamp(18px,2.2vw,32px);min-width:0}.content>h3,.dialog>h3,.pbody>h3,.authform>h3{font-size:clamp(22px,2vw,29px);letter-spacing:-.045em;line-height:1.32;color:#252c40}.content>.ticket:not(:first-child){margin-top:16px}.ticket{min-height:0;padding:16px 20px 18px}.ticket>*{position:relative;z-index:1}.ticket h3{color:#fff;font-size:26px;line-height:1.45}.ticket .code{font-size:11px}.ticket p{color:#eff1fb}.block{margin:18px 0 0}.block>h4{font-size:14px;margin:0 0 7px;color:#34394a}
+.facts{margin:10px 0 0}.facts>div,.states>div{display:grid;gap:12px;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--soft-rule);font-size:14px}.facts>div{grid-template-columns:minmax(80px,.6fr) minmax(0,1fr)}.facts dt{color:#565b67}.facts dd{margin:0;color:#2d3446;font-weight:600;text-align:right;overflow-wrap:anywhere}
+.states{margin:6px 0 0}.states>div{grid-template-columns:minmax(75px,.65fr) minmax(95px,.7fr) minmax(0,1.2fr)}.states small{color:#575d69;font-size:12px;text-align:right}
+.badge{display:inline-flex;align-items:center;gap:5px;justify-self:start;line-height:1.5;font-size:12px;font-weight:650;color:#54586a}.badge:before{content:"○";font-size:11px}.badge.good{color:#24664e}.badge.good:before{content:"●"}.badge.pending{color:#835214}.badge.pending:before{content:"◇"}.badge.bad{color:#92382e}.badge.bad:before{content:"!"}
+.task{padding:11px 0;display:flex;justify-content:space-between;align-items:center;gap:10px;color:var(--ink);border-bottom:1px solid var(--soft-rule)}.task small,.nodeinfo small,.changebox small{display:block;color:#585e6b;font-size:12px;margin-top:2px}.task strong{font-size:15px}.taskend{color:var(--primary);font-size:12px;white-space:nowrap}.task:hover strong,.link:hover{text-decoration:underline}
+.banner{margin:14px 0 0;padding:11px 13px;border-left:3px solid #7b86ac;background:#edf0f7;color:#394567;font-size:14px}.banner.good{border-color:#628f79;background:#eaf2eb;color:#2e5944}.banner.warning,.banner.pending{border-color:#ad8952;background:#f5efe1;color:#684a22}.banner.error,.banner.bad{border-color:#b85b52;background:#f8ebe8;color:#763b32}
+.btn{align-self:center;text-decoration:none;color:#333a4b}.btn.disabled{opacity:.52}.btn:not(.disabled):hover{filter:brightness(.96)}.btn.danger{color:white}.address{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;margin:9px 0;background:#efeee7;padding:10px 12px;border:1px solid var(--soft-rule);border-radius:5px;font:13px/1.55 var(--mono)}
+.nodepick{display:flex;align-items:center;gap:12px;border:1px solid #c8c9c2;border-radius:7px;margin:7px 0;padding:8px 13px;color:#2e3447;background:var(--paper-hi)}.nodepick.checked{border-color:#9aa3c8;background:#eff0f9}.checkmark{display:grid;place-items:center;width:18px;height:18px;border:1.4px solid #9196a1;border-radius:4px;font:bold 13px/1 sans-serif}.checked .checkmark{background:var(--primary);border-color:var(--primary);color:#fff}.nodeinfo{display:flex;gap:8px;align-items:baseline}.nodeinfo small{font:11px var(--mono)}.nodehealth{margin-left:auto;color:#42624e;font-size:12px}.pick{color:#343a4b}.pick b{font-size:14px}.changebox{display:grid;align-items:center;grid-template-columns:1fr auto 1fr;gap:12px;margin:14px 0;padding:12px 15px;background:#eceef6;border:1px solid #c2c7da;border-radius:7px}.changebox strong{font-size:15px}.changebox i{font-style:normal;color:#6b7294}
+:root{--soft-rule:#dcded5;--primary:#384676;--paper-hi:#fcfbf6;--graphite:#292d3d}
+#app[aria-busy=true] button,dialog[aria-busy=true] button{pointer-events:none;cursor:wait}
+.product.window{min-height:100dvh;background:linear-gradient(125deg,#fffefa,#f8f7f1)}
+.product .layout{min-height:calc(100dvh - 57px)}
+.product .detail{max-width:none}
+.product button.tab,.product button.railitem,.product button.task{font-family:inherit;text-align:left;border-radius:0;background:transparent;cursor:pointer}
+.product .tab{border:0;border-bottom:2px solid transparent;align-self:stretch;padding:0 5px}
+.product .tab.on{border-bottom-color:var(--primary);color:var(--primary);font-weight:650}
+.product .railitem{width:100%;border:1px solid transparent;border-radius:6px}
+.product .railitem.sel{border-color:#bfc4d7;background:#e4e6f1}
+.product .task{width:100%;border:0;border-bottom:1px solid var(--soft-rule)}
+.product .ticket h1{color:white;font-size:26px;line-height:1.45}
+.product .content>h1{font-size:clamp(22px,2vw,29px)}
+.product .block>h2{font-size:14px;margin:0 0 7px;color:#34394a}
+.product .nodepick input{width:17px;height:17px;margin:0;accent-color:var(--primary)}
+.product .field strong{overflow-wrap:anywhere;min-width:0;max-width:100%}
+.product .who{background:transparent;cursor:pointer}
+@media(max-width:740px){
+ .product .appbar{flex-wrap:nowrap}
+ .product .appbar:has(.tabs button) .tabs{order:0;width:auto;border:0;padding:0;align-self:stretch}
+}
+.product .nodepick{cursor:pointer}
+.product :focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+@media(max-width:740px){.product .sider{display:none}.product .layout{grid-template-columns:minmax(0,1fr)}.product .appbar{height:51px;gap:7px;padding:0 10px}.product .tabs{display:flex;gap:8px}.product .tab{font-size:12px}.product .who{margin-left:auto;font-size:11px}.product .content{display:block;padding:17px 13px}.product .appbar .brand{font-size:17px;margin:0}.product .detail{display:block}.product .layout{min-height:calc(100dvh - 51px)}}

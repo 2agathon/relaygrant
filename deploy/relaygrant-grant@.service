@@ -1,7 +1,6 @@
 [Unit]
 Description=Relaygrant 订阅实例 %i
-BindsTo=relaygrant-node.service
-After=relaygrant-node.service
+After=network.target
 
 [Service]
 ExecStart=/usr/bin/python3 /usr/local/lib/relaygrant/agent.py instance /etc/relaygrant/node.json %i

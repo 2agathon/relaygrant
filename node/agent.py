@@ -26,8 +26,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 GRACE = 48 * 3600
+SYNC_PROCESS = secrets.token_hex(16)
 GRANT_ID = re.compile(r"RG-[0-9]{4,8}\Z")
 
 
@@ -43,10 +45,15 @@ class Decision:
     Verified: int
     Artifact: dict | None
     PreserveArtifact: bool = False
+    NodeID: str = ""
+    RetiredVersion: int = 0
+    EdgeRev: int = 0
 
     def validate(self, cfg):
-        if not GRANT_ID.fullmatch(self.ID) or self.State not in ("active", "revoked", "expired"):
+        if not GRANT_ID.fullmatch(self.ID) or self.State not in ("active", "revoked", "expired", "edge", "removed"):
             raise ValueError("授权记录无效")
+        if cfg.get("node_id") != self.NodeID and (cfg.get("node_id") or self.NodeID):
+            raise ValueError("决定属于其他节点")
         if not cfg["port_min"] <= self.Port <= cfg["port_max"] or min(self.Rev, self.Version) < 1:
             raise ValueError("端口或版本无效")
         if self.State == "active" and len(self.Key) < 32:
@@ -69,20 +76,50 @@ def init(cfg):
                 state TEXT, secret TEXT, deadline INTEGER, verified INTEGER, epoch TEXT,
                 token TEXT UNIQUE, content TEXT, until_at INTEGER, digest TEXT);
             CREATE TABLE IF NOT EXISTS boot(epoch TEXT);
+            CREATE TABLE IF NOT EXISTS leases(
+                id TEXT PRIMARY KEY REFERENCES grants(id), epoch TEXT NOT NULL,
+                sequence INTEGER NOT NULL, bound REAL NOT NULL, seal TEXT NOT NULL);
         """)
-        with cx:
-            cx.execute("DELETE FROM boot")
-            cx.execute("INSERT INTO boot VALUES(?)", (secrets.token_hex(20),))
+
+
+def boot_id():
+    try:
+        return str(uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
+    except (OSError, ValueError):
+        return None
+
+
+def boot_seconds():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def lease_seal(cfg, values):
+    payload = json.dumps(values, separators=(",", ":"), ensure_ascii=True).encode()
+    return hmac.new(cfg["token"].encode(), payload, hashlib.sha256).hexdigest()
 
 
 def current(cfg, gid):
     with contextlib.closing(db(cfg)) as cx:
-        return cx.execute("SELECT g.*, b.epoch = g.epoch AS fresh FROM grants g CROSS JOIN boot b WHERE id=?", (gid,)).fetchone()
+        r = cx.execute("""SELECT g.*, l.epoch AS boot_epoch, l.sequence, l.bound, l.seal
+                         FROM grants g LEFT JOIN leases l ON l.id=g.id WHERE g.id=?""", (gid,)).fetchone()
+    if r is None:
+        return None
+    row = dict(r)
+    fields = tuple(row[k] for k in ("id", "rev", "version", "port", "state", "secret", "deadline",
+                                   "verified", "epoch", "token", "content", "until_at", "digest", "sequence", "bound"))
+    row["trusted"] = bool(row["epoch"] and row["boot_epoch"] == row["epoch"] and row["seal"] and
+                          hmac.compare_digest(row["seal"], lease_seal(cfg, fields)))
+    row["fresh"] = row["trusted"] and boot_id() == row["epoch"]
+    return row
+
+
+def live_lease(row, now):
+    return bool(row and row["fresh"] and
+                now < min(row["deadline"], row["verified"] + GRACE) and boot_seconds() < row["bound"])
 
 
 def allowed(row, now):
-    return bool(row and row["fresh"] and row["state"] == "active" and
-                now < min(row["deadline"], row["verified"] + GRACE))
+    return live_lease(row, now) and row["state"] == "active"
 
 
 def stats_key(cfg, row):
@@ -103,13 +140,14 @@ def udp_free(cfg, port):
 def local_online(cfg, row):
     req = urllib.request.Request(f'http://127.0.0.1:{row["port"]}/online', headers={"Authorization": stats_key(cfg, row)})
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=0.5) as res:
-        return sum(int(n) for n in json.load(res).values())
+        return int(json.load(res).get("subscriber", 0))
 
 
 def server_settings(cfg, row):
     params = {
         "listen": f'{cfg["bind"]}:{row["port"]}', "tls": {"cert": cfg["cert"], "key": cfg["key"]},
-        "auth": {"type": "password", "password": row["secret"]},
+        # 探针使用独立身份。订阅者的在线采样不会把节点自检算进去。
+        "auth": {"type": "userpass", "userpass": {"subscriber": row["secret"], "health": stats_key(cfg, row)}},
         "trafficStats": {"listen": f'127.0.0.1:{row["port"]}', "secret": stats_key(cfg, row)},
         "acl": {"inline": ["reject(" + cidr + ")" for cidr in (
             "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -129,7 +167,7 @@ def verify_auth(cfg, row):
         reservation.bind(("127.0.0.1", 0))
         check_port = reservation.getsockname()[1]
     address = "127.0.0.1" if cfg["bind"] == "0.0.0.0" else cfg["bind"]
-    spec = {"server": f'{address}:{row["port"]}', "auth": row["secret"],
+    spec = {"server": f'{address}:{row["port"]}', "auth": "health:" + stats_key(cfg, row),
             "tls": {"sni": cfg["sni"], "ca": cfg.get("probe_ca", cfg["cert"])},
             "tcpForwarding": [{"listen": f"127.0.0.1:{check_port}", "remote": "127.0.0.1:1"}]}
     with tempfile.NamedTemporaryFile(dir=cfg["directory"], mode="w", suffix=".json") as tmp:
@@ -209,34 +247,44 @@ class Supervisor:
             subprocess.run(["systemctl", "start", f"{self.unit}@{gid}.service"], check=True, timeout=12,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def stage(self, d, seq):
+    def stage(self, d, seq, request_boot=None):
         d.validate(self.cfg)
         now = time.time()
         if d.Verified != seq // 1000000000:
             raise ValueError("授权核对时间无效")
         old = current(self.cfg, d.ID)
-        if old and (d.Rev < old["rev"] or d.Version < old["version"] or d.Verified < old["verified"] or
+        epoch = boot_id()
+        if not epoch or (old and old["trusted"] and seq <= old["sequence"]):
+            raise ValueError("启动标识或授权快照序号无法核实")
+        if old and old["trusted"] and (d.Rev < old["rev"] or d.Version < old["version"] or d.Verified < old["verified"] or
                     (old["state"] in ("revoked", "expired") and d.State == "active")):
             raise ValueError("拒绝回退授权")
         token = content = fingerprint = None
         until = 0
-        if d.Artifact and d.State == "active":
+        if d.Artifact and d.State in ("active", "edge", "removed"):
             a = d.Artifact
             token, content, until = a["Token"], a["Content"], a["Until"]
             fingerprint = hashlib.sha256(f"{token}\n{until}\n{content}".encode()).hexdigest()
             if not hmac.compare_digest(fingerprint, a["Digest"]) or until > d.End:
                 raise ValueError("交付内容核对失败")
             token = hashlib.sha256(token.encode()).hexdigest()
-        if d.PreserveArtifact and old and old["state"] == "active" and old["version"] == d.Version and old["rev"] == d.Rev:
+        if d.PreserveArtifact and old and old["fresh"] and old["state"] == "active" and old["version"] == d.Version and old["rev"] == d.Rev:
             token, content, until, fingerprint = old["token"], old["content"], old["until_at"], old["digest"]
         # 先持久化本次授权和入口隔离，进程退出后才能回报完成。
+        # 请求发出时采样。传输、排队和时钟回拨均不能给同一次核对增加宽限。
+        tick = boot_seconds()
+        anchor = tick if request_boot is None else request_boot
+        bound = float(min(anchor + min(d.End - d.Verified, GRACE),
+                          tick + min(d.End, d.Verified + GRACE) - now))
+        values = (d.ID, d.Rev, d.Version, d.Port, d.State, d.Key, d.End, d.Verified, epoch,
+                  token, content, until, fingerprint)
         with contextlib.closing(db(self.cfg)) as cx, cx:
-            epoch = cx.execute("SELECT epoch FROM boot").fetchone()[0]
             cx.execute("INSERT OR REPLACE INTO grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                       (d.ID, d.Rev, d.Version, d.Port, d.State, d.Key, d.End, d.Verified, epoch,
-                        token, content, until, fingerprint))
+                       values)
+            cx.execute("INSERT OR REPLACE INTO leases VALUES(?,?,?,?,?)",
+                       (d.ID, epoch, seq, bound, lease_seal(self.cfg, (*values, seq, bound))))
         row = current(self.cfg, d.ID)
-        report = dict(ID=d.ID, Rev=d.Rev, Version=d.Version, Sequence=seq, Failed=False,
+        report = dict(ID=d.ID, NodeID=d.NodeID, RetiredVersion=d.RetiredVersion, EdgeRev=d.EdgeRev, Rev=d.Rev, Version=d.Version, Sequence=seq, Failed=False,
                       DisabledSaved=True, OldExited=False, PortReleased=False, NewReady=False,
                       Online=None, Digest=fingerprint or "")
         if allowed(row, now):
@@ -288,9 +336,11 @@ def edge_handler(cfg):
                 token = hashlib.sha256(match.group(1).encode()).hexdigest()
                 now = time.time()
                 with contextlib.closing(db(cfg)) as cx:
-                    found = cx.execute("""SELECT content FROM grants g JOIN boot b ON g.epoch=b.epoch
-                        WHERE token=? AND state='active' AND until_at>? AND deadline>? AND verified+?>?""",
-                                       (token, now, now, GRACE, now)).fetchone()
+                    match = cx.execute("SELECT id FROM grants WHERE token=?", (token,)).fetchone()
+                if match:
+                    row = current(cfg, match[0])
+                    if live_lease(row, now) and row["state"] in ("active", "edge", "removed") and row["token"] == token and row["until_at"] > now:
+                        found = (row["content"],)
             browser = "text/html" in self.headers.get("Accept", "")
             if found:
                 body = found[0].encode()
@@ -316,8 +366,11 @@ def edge_handler(cfg):
 
 
 def exchange(cfg, reports=None):
-    req = urllib.request.Request(cfg["manager"] + "/node/v1/sync",
-                                 headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"},
+    boot = boot_id()
+    stamp = hmac.new(cfg["token"].encode(), boot.encode(), hashlib.sha256).hexdigest() if boot else ""
+    req = urllib.request.Request(cfg["manager"] + "/node/v2/sync",
+                                 headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json",
+                                          "X-Relaygrant-Boot": stamp, "X-Relaygrant-Process": SYNC_PROCESS},
                                  data=None if reports is None else json.dumps(reports).encode())
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):
@@ -337,6 +390,7 @@ def run(cfg, path):
     try:
         while not done.is_set():
             try:
+                request_boot = boot_seconds()
                 snapshot = exchange(cfg)
                 if abs(time.time() - snapshot["Sequence"] / 1000000000) > 30:
                     raise ValueError("收到过期的管理快照")
@@ -344,9 +398,9 @@ def run(cfg, path):
                 for raw in sorted(snapshot["Decisions"], key=lambda item: item["State"] == "active"):
                     d = Decision(**raw)
                     try:
-                        reports.append(supervisor.stage(d, snapshot["Sequence"]))
+                        reports.append(supervisor.stage(d, snapshot["Sequence"], request_boot))
                     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
-                        reports.append(dict(ID=d.ID, Rev=d.Rev, Version=d.Version, Sequence=snapshot["Sequence"], Failed=True))
+                        reports.append(dict(ID=d.ID, NodeID=d.NodeID, RetiredVersion=d.RetiredVersion, EdgeRev=d.EdgeRev, Rev=d.Rev, Version=d.Version, Sequence=snapshot["Sequence"], Failed=True))
                 exchange(cfg, reports)
                 last_error = False
             except (OSError, ValueError, KeyError, sqlite3.Error):

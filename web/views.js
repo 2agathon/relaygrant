@@ -28,7 +28,7 @@ export function workspaceBar(tab, interactive = true, contextOnly = false) {
 
 export function authLayout(content) {
   return '<div class="authlayout"><aside class="authleft"><h2>订阅与分享管理</h2>'+
-    '<p>查看自己的订阅、交付独立分享，以及核对每个节点的收回结果。</p></aside>'+
+    '<p>按需交付线路，掌握每份订阅的授权与使用情况。</p></aside>'+
     '<section class="authform">'+content+'</section></div>';
 }
 

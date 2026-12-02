@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -10,7 +11,7 @@ func TestReviewInviteRotationAndPortReuse(t *testing.T) {
 	s, now := serviceTest(t)
 	s.cfg.Slots = 1
 	create := func() Action {
-		return Action{Op: "create", Kind: "share", End: now.Add(12 * 24 * time.Hour).Unix(), Request: randomToken(), Verified: true}
+		return Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Kind: "share", End: now.Add(12 * 24 * time.Hour).Unix(), Request: randomToken(), Verified: true}
 	}
 	g := mustGrant(t, s, create())
 	rotated := mustGrant(t, s, Action{Op: "rotate", ID: g.ID, Expected: g.Rev, Request: randomToken()})
@@ -21,16 +22,18 @@ func TestReviewInviteRotationAndPortReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := mustGrant(t, s, Action{Op: "revoke", ID: g.ID, Expected: rotated.Rev, Request: randomToken()})
-	for n := range locations {
+	for n := range s.cfg.Nodes {
 		if _, err := s.change(create()); !errors.Is(err, errConflict) {
 			t.Fatal("两地尚未确认便释放端口")
 		}
-		if err := s.record(n, Receipt{ID: g.ID, Rev: closed.Rev, Version: closed.Version, Sequence: now.UnixNano(), DisabledSaved: true, OldExited: true, PortReleased: true}); err != nil {
+		ep := s.cfg.Nodes[n]
+		l := closed.Lines[ep.ID]
+		if err := s.record(n, Receipt{ID: g.ID, NodeID: ep.ID, EdgeRev: closed.EdgeRev[roleIndex(ep.Role)], RetiredVersion: l.RetiredVersion, Rev: closed.Rev, Version: closed.Version, Sequence: now.UnixNano(), DisabledSaved: true, OldExited: true, PortReleased: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	another := mustGrant(t, s, create())
-	if another.ID == g.ID || another.Slot != g.Slot || another.Keys == g.Keys {
+	if another.ID == g.ID || another.Slot != g.Slot || another.Lines["osaka"].Key == g.Lines["osaka"].Key {
 		t.Fatal("端口复用未隔离历史订阅")
 	}
 	snap, err := s.snapshot(osaka)
@@ -40,7 +43,7 @@ func TestReviewInviteRotationAndPortReuse(t *testing.T) {
 }
 func TestReviewLeaseAndLosAngelesRecovery(t *testing.T) {
 	s, now := serviceTest(t)
-	g := mustGrant(t, s, Action{Op: "create", Kind: "personal", Request: randomToken(), End: now.Add(14 * 24 * time.Hour).Unix()})
+	g := mustGrant(t, s, Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Kind: "personal", Request: randomToken(), End: now.Add(14 * 24 * time.Hour).Unix()})
 	send := func(n int) {
 		*now = now.Add(time.Millisecond)
 		snap, e := s.snapshot(n)
@@ -48,7 +51,7 @@ func TestReviewLeaseAndLosAngelesRecovery(t *testing.T) {
 			t.Fatal(e)
 		}
 		d := snap.Decisions[0]
-		r := Receipt{ID: g.ID, Rev: d.Rev, Version: d.Version, Sequence: snap.Sequence, DisabledSaved: true, OldExited: true, PortReleased: true, NewReady: true}
+		r := Receipt{ID: g.ID, NodeID: d.NodeID, EdgeRev: d.EdgeRev, RetiredVersion: d.RetiredVersion, Rev: d.Rev, Version: d.Version, Sequence: snap.Sequence, DisabledSaved: true, OldExited: true, PortReleased: true, NewReady: true}
 		if d.Artifact != nil {
 			r.Digest = d.Artifact.Digest
 		}
@@ -65,6 +68,15 @@ func TestReviewLeaseAndLosAngelesRecovery(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// 规则文件短暂不可读时，两个节点仍可交付已经核实的本版文件。
+	s.cfg.RuleFile = filepath.Join(t.TempDir(), "missing-rules")
+	for i := range s.cfg.Nodes {
+		snap, err := s.snapshot(i)
+		if err != nil || snap.Decisions[0].Artifact == nil {
+			t.Fatal("未保住已验证的入口", i, err)
+		}
+	}
+	s.cfg.RuleFile = ""
 	*now = now.Add(8 * 24 * time.Hour)
 	if _, err := s.deliver(who, g.ID); !errors.Is(err, errPending) {
 		t.Fatal("两地已过本地截止仍显示就绪")
@@ -85,5 +97,22 @@ func TestReviewLeaseAndLosAngelesRecovery(t *testing.T) {
 	view, _, _, e := s.inspect(tx, g)
 	if e != nil || view.Contained || view.Nodes[0].Execution != "已过本地停用时限，待节点确认" {
 		t.Fatal("失联撤销状态错误", e)
+	}
+}
+
+func TestKeepOriginalPublishersUntilConfirmed(t *testing.T) {
+	s, now := serviceTest(t)
+	g := mustGrant(t, s, Action{Op: "create", Kind: "share", Scope: []string{"osaka"}, End: now.Add(14 * 24 * time.Hour).Unix(), Request: randomToken()})
+	cfg := s.cfg
+	cfg.Nodes = append([]Endpoint(nil), cfg.Nodes...)
+	cfg.Nodes[0], cfg.Nodes[1] = cfg.Nodes[1], cfg.Nodes[0]
+	reordered, err := openService(cfg)
+	if err != nil {
+		t.Fatal("排序改变了在用分享", err)
+	}
+	reordered.db.Close()
+	cfg.Nodes[0].Role, cfg.Nodes[1].Role = cfg.Nodes[1].Role, cfg.Nodes[0].Role
+	if _, err = openService(cfg); err == nil {
+		t.Fatal("仍有发布义务时允许替换下载节点", g.ID)
 	}
 }
