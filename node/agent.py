@@ -118,6 +118,14 @@ def live_lease(row, now):
                 now < min(row["deadline"], row["verified"] + GRACE) and boot_seconds() < row["bound"])
 
 
+def live_download(row, now):
+    if not live_lease(row, now) or now >= row["until_at"]:
+        return False
+    # 同一封存快照为两个截止提供相同的单调时间起点。
+    deadline = min(row["deadline"], row["verified"] + GRACE)
+    return boot_seconds() < row["bound"] - max(0, deadline - row["until_at"])
+
+
 def allowed(row, now):
     return live_lease(row, now) and row["state"] == "active"
 
@@ -264,8 +272,23 @@ class Supervisor:
         if d.Artifact and d.State in ("active", "edge", "removed"):
             a = d.Artifact
             token, content, until = a["Token"], a["Content"], a["Until"]
-            fingerprint = hashlib.sha256(f"{token}\n{until}\n{content}".encode()).hexdigest()
-            if not hmac.compare_digest(fingerprint, a["Digest"]) or until > d.End:
+            payload = f"{token}\n{until}\n{content}"
+            mode = a.get("Mode")
+            if "Mode" not in a:
+                if until > d.End:
+                    raise ValueError("下载截止超出授权")
+            else:
+                role = self.cfg.get("download_role")
+                if d.End != d.Verified + GRACE or not (
+                    (role == "primary" and mode == "primary-lease" and until == 0) or
+                    (role == "backup" and mode == "backup-fixed" and 0 < until <= d.Verified + 7 * 86400)
+                ):
+                    raise ValueError("长期下载用途或期限无效")
+                payload = f"open-v1/{mode}\n{payload}"
+                # 文件身份固定，缓存的实际放行时间随本次封存许可截短。
+                until = d.End if mode == "primary-lease" else min(until, d.End)
+            fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+            if not hmac.compare_digest(fingerprint, a["Digest"]):
                 raise ValueError("交付内容核对失败")
             token = hashlib.sha256(token.encode()).hexdigest()
         if d.PreserveArtifact and old and old["fresh"] and old["state"] == "active" and old["version"] == d.Version and old["rev"] == d.Rev:
@@ -339,7 +362,7 @@ def edge_handler(cfg):
                     match = cx.execute("SELECT id FROM grants WHERE token=?", (token,)).fetchone()
                 if match:
                     row = current(cfg, match[0])
-                    if live_lease(row, now) and row["state"] in ("active", "edge", "removed") and row["token"] == token and row["until_at"] > now:
+                    if live_download(row, now) and row["state"] in ("active", "edge", "removed") and row["token"] == token:
                         found = (row["content"],)
             browser = "text/html" in self.headers.get("Accept", "")
             if found:
@@ -370,6 +393,7 @@ def exchange(cfg, reports=None):
     stamp = hmac.new(cfg["token"].encode(), boot.encode(), hashlib.sha256).hexdigest() if boot else ""
     req = urllib.request.Request(cfg["manager"] + "/node/v2/sync",
                                  headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json",
+                                          "X-Relaygrant-Term": "open-v1/" + cfg.get("download_role", "unconfigured"),
                                           "X-Relaygrant-Boot": stamp, "X-Relaygrant-Process": SYNC_PROCESS},
                                  data=None if reports is None else json.dumps(reports).encode())
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -395,11 +419,14 @@ def run(cfg, path):
                 if abs(time.time() - snapshot["Sequence"] / 1000000000) > 30:
                     raise ValueError("收到过期的管理快照")
                 reports = []
-                for raw in sorted(snapshot["Decisions"], key=lambda item: item["State"] == "active"):
-                    d = Decision(**raw)
+                for raw in sorted(snapshot["Decisions"], key=lambda item: isinstance(item, dict) and item.get("State") == "active"):
+                    try:
+                        d = Decision(**raw)
+                    except TypeError:
+                        continue
                     try:
                         reports.append(supervisor.stage(d, snapshot["Sequence"], request_boot))
-                    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
+                    except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
                         reports.append(dict(ID=d.ID, NodeID=d.NodeID, RetiredVersion=d.RetiredVersion, EdgeRev=d.EdgeRev, Rev=d.Rev, Version=d.Version, Sequence=snapshot["Sequence"], Failed=True))
                 exchange(cfg, reports)
                 last_error = False

@@ -44,6 +44,83 @@ func mustGrant(t *testing.T, s *Service, a Action) Grant {
 	}
 	return g
 }
+func TestLongShareTerms(t *testing.T) {
+	s, now := serviceTest(t)
+	a := Action{Op: "create", Scope: []string{"osaka"}, Kind: "share", TermMode: "open", Request: randomToken(), Verified: true}
+	if _, err := s.change(a); !errors.Is(err, errPending) {
+		t.Fatal("默认开关未关闭")
+	}
+	s.cfg.EnableLongShares = true
+	s.longNodes.Store("osaka", *now)
+	if _, err := s.change(a); !errors.Is(err, errPending) {
+		t.Fatal("未核实备用入口")
+	}
+	s.longNodes.Store("los-angeles", *now)
+	g := mustGrant(t, s, a)
+	if g.End != 0 || g.InviteEnd != now.Add(24*time.Hour).Unix() || g.BackupEnd != now.Add(linkLife).Unix() {
+		t.Fatal("三个期限未分离")
+	}
+	for _, i := range []int{0, 1} {
+		snap, err := s.snapshot(i)
+		if err != nil || len(snap.Decisions) != 1 || snap.Decisions[0].End != now.Add(grace).Unix() {
+			t.Fatal("节点许可不正确", err)
+		}
+		old, err := s.snapshotFor(i, false)
+		if err != nil || len(old.Decisions) != 0 {
+			t.Fatal("旧节点收到了长期许可", err)
+		}
+	}
+	primary, backup := s.artifact(g, 0, "fixture"), s.artifact(g, 1, "fixture")
+	*now = now.Add(72 * time.Hour)
+	if !g.validAt(now.Unix()) || !g.longTerm() || s.artifact(g, 0, "fixture") != primary || s.artifact(g, 1, "fixture") != backup || backup.Until != g.BackupEnd {
+		t.Fatal("正常同步改变了文件身份或截止")
+	}
+	if _, e := s.claim(g.Invite, "reader@example.invalid"); e == nil {
+		t.Fatal("过期邀请仍可领取")
+	}
+	if _, e := s.change(Action{Op: "extend", ID: g.ID, Expected: g.Rev, End: now.Add(linkLife).Unix(), Request: randomToken()}); e == nil {
+		t.Fatal("长期授权可以续期")
+	}
+	a.Request = randomToken()
+	if _, e := s.change(a); !errors.Is(e, errPending) {
+		t.Fatal("使用了过时的能力凭证")
+	}
+	a.TermMode = ""
+	a.End = now.Add(24 * time.Hour).Unix()
+	fixed := mustGrant(t, s, a)
+	a.TermMode = "fixed"
+	if mustGrant(t, s, a).ID != fixed.ID {
+		t.Fatal("旧定期请求幂等失败")
+	}
+	a.TermMode = "open"
+	a.End = 0
+	if _, e := s.change(a); !errors.Is(e, errConflict) {
+		t.Fatal("重试改变了期限类型")
+	}
+	a = Action{Op: "create", Scope: []string{"osaka"}, Kind: "share", End: now.Add(linkLife).Unix(), Request: randomToken()}
+	other := mustGrant(t, s, a)
+	_, err := s.db.Exec("update grants set body=json_set(body,'$.End','broken') where id=?", other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.snapshot(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{}
+	for _, d := range snap.Decisions {
+		states[d.ID] = d.State
+	}
+	if states[other.ID] != "expired" || states[fixed.ID] != "active" || states[g.ID] != "active" {
+		t.Fatal("异常期限未隔离", states)
+	}
+	for _, raw := range []string{`{"Kind":"share","End":99,"TermMode":""}`, `{"Kind":"share","TermMode":"open","End":0}`, `{"Kind":"personal","TermMode":"open"}`, `{"Kind":"share","TermMode":null,"End":99}`} {
+		var bad Grant
+		if json.Unmarshal([]byte(raw), &bad) != nil || bad.validAt(1) {
+			t.Fatal("异常记录被放行", raw)
+		}
+	}
+}
 func TestExpiredBackupPageOnlyIdentifiesCurrentExpiredBackup(t *testing.T) {
 	s, now := serviceTest(t)
 	g := mustGrant(t, s, Action{Op: "create", Scope: []string{"osaka", "los-angeles"}, Request: randomToken(), Kind: "share", End: now.Add(24 * 24 * time.Hour).Unix()})
@@ -312,6 +389,7 @@ func TestLoopbackFixture(t *testing.T) {
 		t.Skip("仅由隔离联调启动")
 	}
 	cfg := testSettings(dir)
+	cfg.EnableLongShares = true
 	if os.Getenv("RELAYGRANT_LAB_THREE") == "1" {
 		cfg.Nodes = append(cfg.Nodes, Endpoint{ID: "singapore", Name: "新加坡", Host: "127.0.0.1", SNI: "localhost", PortBase: 23300, Token: randomToken()})
 	}

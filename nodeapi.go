@@ -14,6 +14,7 @@ import (
 )
 
 type Artifact struct {
+	Mode                   string `json:",omitempty"`
 	Token, Content, Digest string
 	Until                  int64
 }
@@ -39,6 +40,7 @@ type Status struct {
 	Online               *int
 }
 type Summary struct {
+	TermMode                                       string
 	ID, Kind, Note, State, LastOp                  string
 	End, BackupEnd, InviteEnd                      int64
 	Rev, Version                                   int
@@ -49,6 +51,7 @@ type Summary struct {
 	BackupExpired                                  bool
 }
 type Delivery struct {
+	TermMode                    string
 	ID, Primary, Backup, Invite string
 	Scope                       []string
 	End, BackupEnd              int64
@@ -114,6 +117,13 @@ func (s *Service) artifact(g Grant, n int, content string) Artifact {
 	}
 	a := Artifact{Token: g.Links[n], Until: until, Content: content}
 	a.Digest = digest([]byte(fmt.Sprintf("%s\n%d\n%s", a.Token, a.Until, content)))
+	if g.longTerm() {
+		a.Mode = "primary-lease"
+		if n == losAngeles {
+			a.Mode = "backup-fixed"
+		}
+		a.Digest = digest([]byte(fmt.Sprintf("open-v1/%s\n%s\n%d\n%s", a.Mode, a.Token, a.Until, content)))
+	}
 	return a
 }
 func receipt(tx *sql.Tx, id string, n string) (Observation, error) {
@@ -134,7 +144,7 @@ func executed(l Line, r Receipt) bool {
 		!r.Failed && r.DisabledSaved && r.OldExited && r.PortReleased && (!l.Enabled || r.NewReady)
 }
 func (s *Service) inspect(tx *sql.Tx, g Grant) (Summary, [2]Artifact, bool, error) {
-	sm := Summary{ID: g.ID, Kind: g.Kind, LastOp: g.LastOp, Note: g.Note, State: g.State, Rev: g.Rev, Version: g.Version, End: g.End, BackupEnd: g.BackupEnd, InviteEnd: g.InviteEnd,
+	sm := Summary{TermMode: g.TermMode, ID: g.ID, Kind: g.Kind, LastOp: g.LastOp, Note: g.Note, State: g.State, Rev: g.Rev, Version: g.Version, End: g.End, BackupEnd: g.BackupEnd, InviteEnd: g.InviteEnd,
 		Verified: g.Invite != "", Bound: g.Holder != "", Scope: []string{}, Nodes: []Status{}, Isolated: true}
 	var arts [2]Artifact
 	targetReady, allExecuted := true, true
@@ -168,7 +178,7 @@ func (s *Service) inspect(tx *sql.Tx, g Grant) (Summary, [2]Artifact, bool, erro
 		ok := known && executed(line, r.Receipt)
 		status := Status{ID: ep.ID, Node: ep.Name, Role: ep.Role, Granted: line.Enabled, Version: line.Version, Execution: "待确认", LastSeen: r.Seen, LastPositive: r.LastPositive}
 		if r.Checked > 0 {
-			status.StopAt = min(g.End, r.Checked+int64(grace/time.Second))
+			status.StopAt = g.limit(r.Checked + int64(grace/time.Second))
 		}
 		fresh := status.StopAt > now
 		if known {
@@ -203,7 +213,7 @@ func (s *Service) inspect(tx *sql.Tx, g Grant) (Summary, [2]Artifact, bool, erro
 		expected := arts[role].Digest
 		isolated := !r.Failed && r.EdgeRev == g.EdgeRev[role] && r.Digest == expected && (g.State != "active" || expected != "")
 		sm.Isolated = sm.Isolated && isolated
-		available := isolated && expected != "" && now < arts[role].Until && now < r.Seen+int64(grace/time.Second)
+		available := isolated && expected != "" && (arts[role].Mode == "primary-lease" || now < arts[role].Until) && now < r.Seen+int64(grace/time.Second)
 		if role == 0 {
 			sm.PrimaryReady = available
 		} else {
@@ -217,7 +227,8 @@ func (s *Service) inspect(tx *sql.Tx, g Grant) (Summary, [2]Artifact, bool, erro
 	sm.Complete = allExecuted && sm.Isolated
 	return sm, arts, targetReady && len(sm.Scope) > 0, nil
 }
-func (s *Service) snapshot(n int) (Snapshot, error) {
+func (s *Service) snapshot(n int) (Snapshot, error) { return s.snapshotFor(n, true) }
+func (s *Service) snapshotFor(n int, supportsLong bool) (Snapshot, error) {
 	tx, e := s.db.Begin()
 	if e != nil {
 		return Snapshot{}, e
@@ -235,7 +246,7 @@ func (s *Service) snapshot(n int) (Snapshot, error) {
 	role := roleIndex(ep.Role)
 	out := Snapshot{Sequence: now.UnixNano(), Decisions: []Decision{}}
 	for _, g := range list {
-		if g.Released {
+		if g.Released || (g.longTerm() && g.State == "active" && !supportsLong) {
 			continue
 		}
 		l, known := g.Lines[ep.ID]
@@ -243,6 +254,9 @@ func (s *Service) snapshot(n int) (Snapshot, error) {
 			continue
 		}
 		d := Decision{ID: g.ID, NodeID: ep.ID, Port: ep.PortBase + g.Slot, End: g.End, Verified: now.Unix(), State: "edge", Rev: 1, Version: 1}
+		if g.longTerm() {
+			d.End = now.Add(grace).Unix()
+		}
 		if known {
 			d.Rev, d.Version, d.RetiredVersion = l.Rev, l.Version, l.RetiredVersion
 			d.State = "removed"
@@ -368,7 +382,14 @@ func (s *Service) nodeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case "GET":
-		result, e := s.snapshot(n)
+		ep := s.cfg.Nodes[n]
+		capable := r.Header.Get("X-Relaygrant-Term") == "open-v1/"+ep.Role
+		if capable {
+			s.longNodes.Store(ep.ID, s.now())
+		} else {
+			s.longNodes.Delete(ep.ID)
+		}
+		result, e := s.snapshotFor(n, capable)
 		reply(w, result, e)
 	case "POST":
 		var reports []Receipt

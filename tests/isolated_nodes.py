@@ -209,7 +209,7 @@ def launch_lab(stack, echo_ports):
     (hooks/"sitecustomize.py").write_text("import time\nfrom pathlib import Path\nreal=time.time\ndef clock():\n try: return real()+int(Path('/var/lib/rg-lab/offset').read_text())\n except FileNotFoundError: return real()\ntime.time=clock\n")
     for i,name in enumerate(NAMES):
         cfg=dict(directory="/var/lib/relaygrant-"+name,binary=str(TOOLS/"hysteria"),cert=str(ROOT/"cert.pem"),key=str(ROOT/"key.pem"),
-                 node_id=settings["Nodes"][i]["ID"],token=settings["Nodes"][i]["Token"],manager=BASE,edge_port=21511+i,port_min=23100+100*i,port_max=23123+100*i,
+                 download_role=settings["Nodes"][i].get("Role",""),node_id=settings["Nodes"][i]["ID"],token=settings["Nodes"][i]["Token"],manager=BASE,edge_port=21511+i,port_min=23100+100*i,port_max=23123+100*i,
                  bind="127.0.0.1",sni="localhost",lab_echo_ports=echo_ports,unit="relaygrant-grant-"+name)
         cfgpath=ROOT/(name+".json");cfgpath.write_text(json.dumps(cfg))
         for source,target in [("relaygrant-node.service","relaygrant-"+name+".service"),("relaygrant-grant@.service",cfg["unit"]+"@.service")]:

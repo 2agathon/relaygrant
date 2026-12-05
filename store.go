@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,25 +40,28 @@ type Endpoint struct {
 	PortBase                                               int
 }
 type Settings struct {
+	EnableLongShares                                                                                                     bool
 	GmailCredentialsFile                                                                                                 string
 	Listen, Database, Admin, Pepper, PublicURL, MailHost, MailFrom, MailUser, MailPassword, RuleFile, RetirementEvidence string
 	Nodes                                                                                                                []Endpoint
 	Slots                                                                                                                int
 }
 type Grant struct {
-	ID, Kind, Note, Holder, Invite, LastOp                  string
-	Start, End, InviteEnd, BackupEnd, Changed, RecoverAfter int64
-	Rev, Version, Slot, PublishedVersion                    int
-	PublishedDigest                                         string
-	PublishedFiles                                          [2]Artifact
-	PublishedAt, PublishedFor                               [2]int
-	IssuedBy                                                [2]string
-	Released                                                bool
-	State                                                   string
-	Links                                                   [2]string
-	Order                                                   []string
-	Lines                                                   map[string]Line
-	EdgeRev                                                 [2]int
+	TermMode                                           string `json:",omitempty"`
+	ID, Kind, Note, Holder, Invite, LastOp             string
+	End                                                int64 `json:",omitempty"`
+	Start, InviteEnd, BackupEnd, Changed, RecoverAfter int64
+	Rev, Version, Slot, PublishedVersion               int
+	PublishedDigest                                    string
+	PublishedFiles                                     [2]Artifact
+	PublishedAt, PublishedFor                          [2]int
+	IssuedBy                                           [2]string
+	Released                                           bool
+	State                                              string
+	Links                                              [2]string
+	Order                                              []string
+	Lines                                              map[string]Line
+	EdgeRev                                            [2]int
 }
 type Line struct {
 	Enabled                      bool
@@ -80,6 +85,7 @@ type Observation struct {
 	Seen, Checked, LastPositive int64
 }
 type Action struct {
+	TermMode                    string `json:",omitempty"`
 	Op, ID, Request, Kind, Note string
 	End                         int64
 	Scope                       []string
@@ -88,6 +94,7 @@ type Action struct {
 	Verified                    bool
 }
 type Service struct {
+	longNodes sync.Map
 	ruleFault atomic.Bool
 	db        *sql.DB
 	cfg       Settings
@@ -181,6 +188,35 @@ func openService(cfg Settings) (*Service, error) {
 	}
 	return s, nil
 }
+
+// 单条期限字段损坏时仍保留节点身份与修订，以便撤销该条授权。
+func (g *Grant) UnmarshalJSON(b []byte) error {
+	type body Grant
+	var w struct {
+		*body
+		TermMode json.RawMessage
+		End      json.RawMessage
+	}
+	*g = Grant{}
+	w.body = (*body)(g)
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	valid := true
+	if w.TermMode != nil {
+		valid = json.Unmarshal(w.TermMode, &g.TermMode) == nil && (g.TermMode == "open" || g.TermMode == "fixed")
+	}
+	if g.TermMode == "open" {
+		valid = valid && g.Kind == "share" && w.End == nil
+	} else {
+		valid = valid && json.Unmarshal(w.End, &g.End) == nil && g.End > 0
+	}
+	if !valid {
+		g.TermMode = "invalid"
+		g.End = 0
+	}
+	return nil
+}
 func loadGrant(tx *sql.Tx, id string) (Grant, error) {
 	var b []byte
 	var g Grant
@@ -230,13 +266,43 @@ func grants(tx *sql.Tx) ([]Grant, error) {
 	}
 	return out, rows.Err()
 }
+func (g Grant) longTerm() bool { return g.Kind == "share" && g.TermMode == "open" && g.End == 0 }
+func (g Grant) validAt(now int64) bool {
+	return g.longTerm() || ((g.TermMode == "" || g.TermMode == "fixed") && g.End > now)
+}
+func (g Grant) limit(until int64) int64 {
+	if g.longTerm() {
+		return until
+	}
+	return min(g.End, until)
+}
+
+func (s *Service) canCreateLong(scope []string) bool {
+	if !s.cfg.EnableLongShares {
+		return false
+	}
+	for _, ep := range s.cfg.Nodes {
+		if ep.Role == "" && !slices.Contains(scope, ep.ID) {
+			continue
+		}
+		t, ok := s.longNodes.Load(ep.ID)
+		if !ok || s.now().Sub(t.(time.Time)) > 30*time.Second {
+			return false
+		}
+	}
+	return true
+}
+
 func expire(tx *sql.Tx, now int64) error {
 	list, err := grants(tx)
 	if err != nil {
 		return err
 	}
 	for _, g := range list {
-		if g.State == "active" && now >= g.End {
+		if g.State == "active" && !g.validAt(now) {
+			if g.TermMode == "invalid" {
+				log.Printf("订阅期限字段异常，已停止授权：%s", g.ID)
+			}
 			g.disable("expired", now)
 			if err = saveGrant(tx, g); err != nil {
 				return err
@@ -259,6 +325,12 @@ func (s *Service) change(a Action) (Grant, error) {
 	if err = expire(tx, now); err != nil {
 		return g, err
 	}
+	if a.TermMode != "" && (a.Op != "create" || (a.TermMode != "open" && a.TermMode != "fixed")) {
+		return g, errInvalid
+	}
+	if a.TermMode == "fixed" {
+		a.TermMode = ""
+	}
 	raw, _ := json.Marshal(a)
 	fp := digest(raw)
 	var prior, id string
@@ -277,7 +349,14 @@ func (s *Service) change(a Action) (Grant, error) {
 		return g, err
 	}
 	if a.Op == "create" {
-		if (a.Kind != "personal" && a.Kind != "share") || a.End <= now || a.End > now+10*365*86400 {
+		if a.TermMode == "open" {
+			if a.Kind != "share" || a.End != 0 {
+				return g, errInvalid
+			}
+			if !s.canCreateLong(a.Scope) {
+				return g, errPending
+			}
+		} else if (a.Kind != "personal" && a.Kind != "share") || a.End <= now || a.End > now+10*365*86400 {
 			return g, errInvalid
 		}
 		list, e := grants(tx)
@@ -313,13 +392,13 @@ func (s *Service) change(a Action) (Grant, error) {
 		if err != nil {
 			return g, err
 		}
-		g = Grant{ID: fmt.Sprintf("RG-%04d", serial), Kind: a.Kind, Note: a.Note, State: "active", Start: now, End: a.End, Rev: 1, Version: 1, Slot: slot}
+		g = Grant{TermMode: a.TermMode, ID: fmt.Sprintf("RG-%04d", serial), Kind: a.Kind, Note: a.Note, State: "active", Start: now, End: a.End, Rev: 1, Version: 1, Slot: slot}
 		if a.Verified {
 			if a.Kind != "share" {
 				return g, errInvalid
 			}
 			g.Invite = randomToken()
-			g.InviteEnd = min(a.End, now+86400)
+			g.InviteEnd = g.limit(now + 86400)
 		}
 		g.Lines = make(map[string]Line)
 		if len(a.Scope) == 0 {
@@ -377,7 +456,7 @@ func (s *Service) change(a Action) (Grant, error) {
 		case "revoke":
 			g.disable("revoked", now)
 		case "extend":
-			if a.End <= g.End || a.End > now+10*365*86400 {
+			if g.longTerm() || a.End <= g.End || a.End > now+10*365*86400 {
 				return g, errInvalid
 			}
 			g.End = a.End
@@ -408,7 +487,7 @@ func (s *Service) change(a Action) (Grant, error) {
 				}
 			}
 			if role == 1 {
-				g.BackupEnd = min(g.End, now+int64(linkLife/time.Second))
+				g.BackupEnd = g.limit(now + int64(linkLife/time.Second))
 			}
 			g.Rev++
 			g.Links[role] = randomToken()
@@ -458,7 +537,7 @@ func (g *Grant) enable(id string) {
 func (g *Grant) issueLinks(now int64) {
 	g.Links = [2]string{randomToken(), randomToken()}
 	g.EdgeRev = [2]int{g.Rev, g.Rev}
-	g.BackupEnd = min(g.End, now+int64(linkLife/time.Second))
+	g.BackupEnd = g.limit(now + int64(linkLife/time.Second))
 }
 func (g *Grant) reissue(now, verifiedAfter int64) {
 	g.Version++
@@ -466,7 +545,7 @@ func (g *Grant) reissue(now, verifiedAfter int64) {
 	g.RecoverAfter = verifiedAfter
 	if g.Invite != "" && g.Holder == "" {
 		g.Invite = randomToken()
-		g.InviteEnd = min(g.End, now+86400)
+		g.InviteEnd = g.limit(now + 86400)
 	}
 }
 func (g *Grant) remove(id string) {
@@ -507,6 +586,12 @@ func (s *Service) updateScope(tx *sql.Tx, g *Grant, ids []string, now int64) err
 			continue
 		}
 		added = true
+		if g.longTerm() {
+			t, capable := s.longNodes.Load(id)
+			if !capable || s.now().Sub(t.(time.Time)) > 30*time.Second {
+				return errPending
+			}
+		}
 		if known {
 			status, _, _, e := s.inspect(tx, *g)
 			if e != nil {
@@ -580,7 +665,7 @@ func (s *Service) claim(invite, email string) (string, error) {
 		if g.Invite != invite {
 			continue
 		}
-		if g.State != "active" || s.now().Unix() >= g.End {
+		if g.State != "active" || !g.validAt(s.now().Unix()) {
 			return "", errMissing
 		}
 		if g.Holder == email {

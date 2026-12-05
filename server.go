@@ -106,7 +106,7 @@ func (s *Service) deliver(sess Session, id string) (Delivery, error) {
 	if sess.Email != s.cfg.Admin && g.Holder != sess.Email {
 		return Delivery{}, errAccess
 	}
-	if g.State != "active" || g.End <= s.now().Unix() {
+	if g.State != "active" || !g.validAt(s.now().Unix()) {
 		return Delivery{}, errMissing
 	}
 	if sess.Verified <= g.RecoverAfter {
@@ -119,7 +119,7 @@ func (s *Service) deliver(sess Session, id string) (Delivery, error) {
 	if !sm.Ready {
 		return Delivery{}, errPending
 	}
-	out := Delivery{ID: g.ID, End: g.End, BackupEnd: g.BackupEnd, Scope: sm.Scope}
+	out := Delivery{TermMode: g.TermMode, ID: g.ID, End: g.End, BackupEnd: g.BackupEnd, Scope: sm.Scope}
 	if g.Invite != "" && g.Holder == "" {
 		if s.now().Unix() >= g.InviteEnd {
 			return out, errMissing
@@ -170,7 +170,7 @@ func (s *Service) expiredBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		now := s.now().Unix()
 		for _, g := range all {
-			if g.Links[losAngeles] != token || g.State != "active" || g.BackupEnd > now || g.End <= now {
+			if g.Links[losAngeles] != token || g.State != "active" || g.BackupEnd > now || !g.validAt(now) {
 				continue
 			}
 			page.Title, page.ID = "备用地址已过期", g.ID
@@ -210,7 +210,7 @@ func (s *Service) routes() http.Handler {
 		}
 		for _, g := range list {
 			if g.Invite == token {
-				if g.State != "active" || s.now().Unix() >= g.End {
+				if g.State != "active" || !g.validAt(s.now().Unix()) {
 					fail(w, errMissing)
 					return
 				}
@@ -231,8 +231,9 @@ func (s *Service) routes() http.Handler {
 					Scope          []string
 					ID             string
 					Bound          bool
+					TermMode       string
 					InviteEnd, End int64
-				}{names, g.ID, g.Holder != "", g.InviteEnd, g.End}, nil)
+				}{names, g.ID, g.Holder != "", g.TermMode, g.InviteEnd, g.End}, nil)
 				return
 			}
 		}
@@ -327,10 +328,11 @@ func (s *Service) routes() http.Handler {
 			}
 			registry, e := s.registry(sess)
 			reply(w, struct {
-				Admin    bool
-				Grants   []Summary
-				Registry []NodeInfo
-			}{sess.Email == s.cfg.Admin, v, registry}, e)
+				Admin      bool
+				Grants     []Summary
+				Registry   []NodeInfo
+				LongShares bool
+			}{sess.Email == s.cfg.Admin, v, registry, s.cfg.EnableLongShares}, e)
 		case "POST /api/claim":
 			var a authInput
 			if e = decode(w, r, &a); e != nil {
@@ -343,9 +345,22 @@ func (s *Service) routes() http.Handler {
 			v, e := s.deliver(sess, r.URL.Query().Get("id"))
 			reply(w, v, e)
 		case "POST /api/change":
-			var a Action
-			if e = decode(w, r, &a); e != nil {
+			var wire struct {
+				Action
+				TermMode json.RawMessage
+				End      json.RawMessage
+			}
+			if e = decode(w, r, &wire); e != nil {
 				fail(w, e)
+				return
+			}
+			a := wire.Action
+			if wire.TermMode != nil && (json.Unmarshal(wire.TermMode, &a.TermMode) != nil || a.TermMode == "") {
+				fail(w, errInvalid)
+				return
+			}
+			if wire.End != nil && (a.TermMode == "open" || string(wire.End) == "null" || json.Unmarshal(wire.End, &a.End) != nil) {
+				fail(w, errInvalid)
 				return
 			}
 			if sess.Email != s.cfg.Admin {

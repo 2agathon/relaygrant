@@ -49,7 +49,7 @@ class Fixture:
 
     def sync(self,ep,body=None):
         req=urllib.request.Request(self.base+"/node/v2/sync",data=None if body is None else json.dumps(body).encode(),
-                                   headers={"Authorization":"Bearer "+ep["Token"],"Content-Type":"application/json"})
+                                   headers={"X-Relaygrant-Term":"open-v1/"+ep.get("Role",""),"Authorization":"Bearer "+ep["Token"],"Content-Type":"application/json"})
         with urllib.request.urlopen(req,timeout=4) as res:return json.load(res)
 
     def pump(self):
@@ -165,6 +165,17 @@ def run(pw,binary,folder,width,three):
                 if verified:page.get_by_role("radio",name=re.compile("验证账号后领取")).check()
                 suffix=f"{len(fixture.nodes)}-{mask}-"+("v" if verified else "d")
                 capture("choose"+suffix)
+                date=page.locator("#scope-end").input_value()
+                page.get_by_role("radio",name=re.compile("长期有效")).check()
+                expect(page.locator("#scope-end")).to_have_count(0)
+                capture("long-choose"+suffix)
+                if mask:
+                    click(page,"核对分享")
+                    expect(page.get_by_text("长期有效",exact=True)).to_be_visible()
+                    capture("long-review"+suffix)
+                    click(page,"返回选择")
+                page.get_by_role("radio",name=re.compile("指定截止日期")).check()
+                expect(page.locator("#scope-end")).to_have_value(date)
                 if mask:
                     click(page,"核对分享")
                     capture("review"+suffix)
@@ -177,6 +188,9 @@ def run(pw,binary,folder,width,three):
         page.get_by_label("大阪",exact=False).check()
         capture("choose3-1-d" if three else "choose2-1-d")
         click(page,"核对分享");capture("review3-1-d" if three else "review2-1-d")
+        click(page,"返回选择")
+        page.get_by_role("radio",name=re.compile("长期有效")).check()
+        click(page,"核对分享")
         inflight=[]
         page.route("**/api/change",lambda route:inflight.append(route),times=1)
         click(page,"确认生成")
@@ -193,7 +207,7 @@ def run(pw,binary,folder,width,three):
         context.grant_permissions(["clipboard-read","clipboard-write"],origin=fixture.base)
         click(page,"复制交付信息")
         expect(page.locator(".inlinefeedback")).to_contain_text("交付信息已复制")
-        assert gid in page.evaluate("navigator.clipboard.readText()")
+        assert gid in page.evaluate("navigator.clipboard.readText()") and "长期有效" in page.evaluate("navigator.clipboard.readText()")
         capture("copy3-1-d" if three else "copy2-1-d")
         page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('fixture')}}})")
         click(page,"复制交付信息")
@@ -267,6 +281,7 @@ def run(pw,binary,folder,width,three):
             page.get_by_label("洛杉矶",exact=False).check()
             page.get_by_label("新加坡",exact=False).check()
         page.get_by_role("radio",name=re.compile("验证账号后领取")).check()
+        page.get_by_role("radio",name=re.compile("长期有效")).check()
         click(page,"核对分享");click(page,"确认生成");wait_state("RG-0002","Ready")
         open_grant("RG-0002")
         if three:
@@ -279,6 +294,7 @@ def run(pw,binary,folder,width,three):
         rec.goto(inv);capture("claim",rec);click(rec,"验证账号并领取")
         login(rec,fixture,"reader@example.invalid",lambda:capture("claim-otp-7" if three else "claim-otp-1",rec))
         expect(rec.get_by_role("heading",name=re.compile("已领取"))).to_be_visible()
+        expect(rec.get_by_text("长期有效",exact=True)).to_be_visible()
         other=browser.new_context();second=other.new_page();second.goto(inv)
         expect(second.get_by_role("heading",name="此邀请已被领取")).to_be_visible();capture("invite-taken",second)
         other.close()
@@ -287,7 +303,7 @@ def run(pw,binary,folder,width,three):
         click(rec,"查看导入方法");expect(rec.get_by_role("heading",name="在客户端添加远程订阅")).to_be_visible()
         capture("import-7" if three else "import-1",rec);click(rec,"返回订阅");click(rec,"如何继续使用？");click(rec,"在新手机取回")
         click(rec,"查看备用地址");expect(button(rec,"复制备用地址")).to_be_visible();capture("backup",rec)
-        rec.goto(fixture.base+"/?recover=RG-0002");expect(rec.get_by_text("可用线路",exact=True)).to_be_visible()
+        rec.goto(fixture.base+"/?recover=RG-0002");expect(rec.get_by_text("可用线路",exact=True)).to_be_visible();expect(rec.get_by_text("长期有效",exact=True)).to_be_visible()
         page.bring_to_front()
         open_grant(gid);click(page,"查看与调整线路");page.get_by_label("洛杉矶",exact=False).uncheck()
         click(page,"预览影响");expect(button(page,"确认永久停用")).to_be_visible();capture("last")

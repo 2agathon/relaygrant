@@ -32,7 +32,7 @@ class Stream:
         self.reader = stack.enter_context(self.sock.makefile("rb"))
         self.identity = self.challenge()
         self.udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-        assert lab.udp_echo(self.udp, self.client)
+        lab.wait(lambda: lab.udp_echo(self.udp, self.client), 10)
 
     def challenge(self):
         value = os.urandom(32)
@@ -80,9 +80,33 @@ def same_boot():
         now = int(time.time())
         samples = []
         for days in (1, 8):
-            gid = user.change("create", Kind="share", End=now + days * 86400)
+            gid = user.change("create", Kind="share", **({"End": now + 86400} if days == 1 else {"TermMode": "open"}))
             profile = user.call(user.delivery(gid)["Primary"])["proxies"][0]
             samples.append((gid, profile, Stream(stack, profile, ports)))
+        # 收回乙只影响乙；大阪暂时失联时，另一份长期分享原连接继续回显。
+        target = user.change("create", Kind="share", TermMode="open")
+        delivery = user.delivery(target)
+        profiles = user.call(delivery["Primary"])["proxies"]
+        victim = [Stream(stack, proxy, ports) for proxy in profiles]
+        lab.disconnect("osaka")
+        try:
+            user.change("revoke", target)
+            lab.wait(lambda: not unit_pid("relaygrant-grant-losangeles@" + target))
+            assert not user.grant(target)["Contained"]
+            victim[0].check()
+            samples[1][2].check()
+            try:
+                victim[1].check()
+            except (AssertionError, OSError):
+                pass
+            else:
+                raise AssertionError("在线节点的已收回原连接仍在工作")
+            lab.denied(stack, profiles[1], ports)
+        finally:
+            lab.disconnect("osaka", False)
+        lab.wait(lambda: user.grant(target)["Contained"])
+        lab.denied(stack, profiles[0], ports)
+        samples[1][2].check()
         manager.terminate()
         manager.wait(6)
         time.sleep(1)
@@ -145,6 +169,56 @@ def same_boot():
         lab.wait(lambda: unit_pid(units[1]) > 0)
         Stream(stack, samples[1][1], ports).check()
         lab.denied(stack, samples[0][1], ports)
+        # 原连接跨过首次 48 小时，主文件和第 7 天前的备用文件均不换地址。
+        start_offset = 48 * 3600 + 120
+        user.login(lab.OWNER)
+        long_id, proxy, _ = samples[1]
+        d = user.delivery(long_id)
+        stream = Stream(stack, proxy, ports)
+        def advance(days):
+            offset = start_offset + days * 86400
+            lab.offset(offset)
+            user.login(lab.OWNER)
+            for name in lab.NAMES:
+                if name == "osaka" and isolated:
+                    continue
+                def renewed():
+                    with contextlib.closing(sqlite3.connect("/var/lib/relaygrant-"+name+"/node.db")) as cx:
+                        row=cx.execute("select verified from grants where id=?", (long_id,)).fetchone()
+                        return row and row[0] >= int(time.time()) + offset - 5
+                lab.wait(renewed)
+        isolated = False
+        for day in range(1, 5):
+            advance(day)
+            assert lab.available(d["Primary"]) and lab.available(d["Backup"])
+            stream.check()
+        advance(5)
+        assert lab.available(d["Primary"]) and not lab.available(d["Backup"])
+        stream.check()
+        target = user.change("create",Kind="share",TermMode="open")
+        victim_d = user.delivery(target)
+        victim_profile = user.call(victim_d["Primary"])["proxies"][0]
+        victim_stream = Stream(stack,victim_profile,ports)
+        control_la = Stream(stack,user.call(d["Primary"])["proxies"][1],ports)
+        lab.disconnect("osaka")
+        isolated = True
+        try:
+            user.change("revoke",target)
+            victim_stream.check()
+            for day in (6,7,8):
+                advance(day)
+                control_la.check()
+            assert not user.grant(target)["Contained"]
+            assert not lab.available(victim_d["Primary"]) and not lab.available(victim_d["Backup"])
+            assert not lab.udp_echo(victim_stream.udp,victim_stream.client)
+            lab.denied(stack,victim_profile,ports)
+        finally:
+            lab.disconnect("osaka",False)
+        lab.wait(lambda:user.grant(target)["Contained"])
+        lab.wait(lambda:lab.available(d["Primary"]))
+        Stream(stack,proxy,ports).check()
+        control_la.check()
+        print("A27 主地址与原连接持续、备用第七天独立到期、失联超时仍待回执、恢复隔离通过。",flush=True)
         print(f"A22 同内核正常重启、异常恢复和两种截止通过。连续样本 {len(observations)}，最大间隔 {gap:.3f}s。", flush=True)
 
 
@@ -157,7 +231,8 @@ def cold_boot():
             lab.launch_lab(stack, ports)
             user = lab.Browser()
             user.login(lab.OWNER)
-            gid = user.change("create", Kind="share", End=int(time.time()) + 7*86400)
+            lab.wait(lambda: all(n["Seen"] for n in user.call("list")["Registry"]),90)
+            gid = user.change("create", Kind="share", TermMode="open")
             proxy = user.call(user.delivery(gid)["Primary"])["proxies"][0]
             Stream(stack, proxy, ports).check()
             marker.write_text(json.dumps([boot, gid, proxy, ports, lease(gid)]))

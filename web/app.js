@@ -15,6 +15,7 @@ let refreshTimer, feedbackTimer, activeRequest, refreshSequence=0, busy = false,
 const desk=initWorkspace({app,state,when,change:applyAction,deliver:showDelivery,invoke:act,onNavigate:()=>{inlinePanel=false;createdForDelivery='';}});
 const scopeText = g => (g?.Scope||[]).join('、') || '无获准线路';
 const displayTime=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function termText(g){return g.TermMode==='open'?'长期有效':when(g.End);}
 function when(seconds){
  if(!seconds)return '待确认';
  const date=new Date(seconds*1000), offset=-date.getTimezoneOffset();
@@ -71,7 +72,7 @@ async function refresh(showLoading=false, afterLogin=false, background=false) {
  try{
   const v=await api('list');if(seq!==refreshSequence)return;
   if(background && (!desk.stable() || inlinePanel || dialog.open || app.querySelector('.more-actions[open]') || busy || (state.admin===v.Admin && JSON.stringify(state.grants)===JSON.stringify(v.Grants) && JSON.stringify(state.registry)===JSON.stringify(v.Registry||[])))){schedule();return;}
-  state.admin=v.Admin;state.grants=v.Grants;state.registry=v.Registry||[];sessionStorage.setItem('rg-had-session','1');
+  state.longShares=Boolean(v.LongShares);state.admin=v.Admin;state.grants=v.Grants;state.registry=v.Registry||[];sessionStorage.setItem('rg-had-session','1');
   if(invite && claimRequested && state.screen!=='workspace'){
    try{state.selected=await api('claim',{Invite:invite});state.mobileList=false;const claimed=await api('list');state.grants=claimed.Grants;}
    catch(e){
@@ -107,7 +108,7 @@ function render(){
   const caption=waiting?'须等节点确认后才能取得当前配置。':allowed && !g.Ready?'主入口暂不可交付。可从已发布的备用入口取得同一份配置。':allowed?(renewed?'领取身份已确认。请在自己的设备上导入新地址。':'此账号可以取回自己的订阅。'):g?'这份授权已结束，原地址不能继续交付。':'请使用原领取账号或联系管理者核对编号。';
   app.innerHTML=header(true)+'<section class="public">'+(renewed?'<p class="crumb">订阅取回　/　'+esc(g.ID)+'</p>':'')+'<h1>'+esc(heading)+'</h1><p class="lead">'+caption+'</p>'+
    (g||recovery?refnum(g?.ID || recovery):'')+
-   (allowed?(renewed?field('使用截止',when(g.End))+field('获准线路',scopeText(g)):'')+
+   (allowed?field('使用期限',termText(g))+
     (g.LastOp==='backup'&&(g.Ready||g.BackupReady)?'<p class="notice">备用地址已更新</p>':'')+
     (waiting?(g.BackupExpired?button('取得新备用地址','backup','primary'):''): '<div class="actions">'+(g.PrimaryReady?button(renewed?'复制新订阅地址':'复制订阅地址','holder-copy','primary'):'')+button('查看备用入口','holder-backup',g.Ready?'':'primary')+'</div>'):'')+
    (g&&allowed?field('可用线路',scopeText(g))+actionsHelp():'')+
@@ -179,7 +180,7 @@ async function showDelivery(source=''){
  if(holder){
    const heading=expired?'备用地址已过期':g.LastOp==='backup'?'备用地址已更新':'备用订阅地址';
    panel(heading,'<p class="lead">'+esc(title(g))+' · '+esc(scopeText(g))+'</p>'+refnum(d.ID)+
-     field('备用取回地址',expired?'已到期':d.Backup?'已发布':'待发布')+field('地址到期',when(d.BackupEnd))+field('使用截止',when(d.End))+
+     field('备用取回地址',expired?'已到期':d.Backup?'已发布':'待发布')+field('地址到期',when(d.BackupEnd))+field('使用期限',termText(d))+
      '<p class="notice">'+(expired?'原领取账号已验证，可以取得新的备用下载地址。':g.Scope.length===1?'本订阅仅含一条获准线路。备用地址可下载同一配置，无法提供另一条代理线路。':'导入后，可在客户端选择配置中列出的获准线路。')+'</p>',
      expired?button('取得新备用地址','backup','primary'):d.Backup?button('复制备用地址','copy-backup','primary'):button('重新核对','holder-backup'));
  }else{
@@ -188,7 +189,7 @@ async function showDelivery(source=''){
    if(d.Invite){actions=button('复制领取邀请','copy-invite','primary');}
    else{actions=button('复制交付信息','copy-pack','primary')+(d.Primary?button('仅复制订阅地址','copy-primary'):'')+
      (expired?button('更新备用地址','backup'):d.Backup?button('复制备用地址','copy-backup'):'')+button('仅复制报失编号','copy-id');}
-   panel(heading,'<p class="lead">'+(d.Invite?'接收方打开一次性领取邀请，验证账号后取得可刷新订阅。':'交付包包含报失编号、可导入 Clash 的订阅地址、备用地址及其有效期。')+'</p>'+refnum(d.ID)+(source==='created' && replacedGrant?field('原分享',replacedGrant+' · 已结束'):'')+field('可用线路',scopeText(g))+showAddresses+field('领取方式',method)+field('使用截止',when(d.End))+
+   panel(heading,'<p class="lead">'+(d.Invite?'接收方打开一次性领取邀请，验证账号后取得可刷新订阅。':'交付包包含报失编号、可导入 Clash 的订阅地址、备用地址及其有效期。')+'</p>'+refnum(d.ID)+(source==='created' && replacedGrant?field('原分享',replacedGrant+' · 已结束'):'')+field('可用线路',scopeText(g))+showAddresses+field('领取方式',method)+field('使用期限',termText(d))+
      (d.Invite?field('邀请到期',when(g.InviteEnd)):field('备用地址到期',(expired?'已到期 · ':'')+when(d.BackupEnd)))+
      (g.LastOp==='rotate'?field('凭据版本',edition(g)):'')+
      '<p class="notice">'+(d.Invite?'领取邀请和分享编号将一起复制。请发给预期领取者。':'地址和配置含访问凭据。报失时只需提供编号。')+'</p>',actions);
@@ -212,7 +213,7 @@ async function directCopy(kind){
 async function copy(which){
  const d=state.delivery;if(!d)return;
  const guide=new URL('/',location.origin);guide.searchParams.set('guide',d.ID);guide.hash=new URLSearchParams(d.Scope.map(n=>['line',n])).toString();
- const pack=d.ID+'\n使用说明 '+guide.href+'\n可用线路 '+scopeText(d)+'\n订阅地址 '+(d.Primary||'待发布')+'\n备用地址 '+(d.Backup||(Date.now()/1000>=d.BackupEnd?'已到期':'待发布'))+'\n备用地址到期 '+when(d.BackupEnd)+'\n使用截止 '+when(d.End);
+ const pack=d.ID+'\n使用说明 '+guide.href+'\n可用线路 '+scopeText(d)+'\n订阅地址 '+(d.Primary||'待发布')+'\n备用地址 '+(d.Backup||(Date.now()/1000>=d.BackupEnd?'已到期':'待发布'))+'\n备用地址到期 '+when(d.BackupEnd)+'\n使用期限 '+termText(d);
  const value={pack,primary:d.Primary,backup:d.Backup,id:d.ID,invite:d.Invite?d.ID+'\n'+d.Invite:''}[which];
  const target=app.querySelector('.public, .detail, .listpage');
  if(!target || !value)return;
@@ -277,7 +278,7 @@ async function act(action,el){
  case 'personal-copy':await directCopy('personal');return;
  case 'holder-backup':await showDelivery();return;
  case 'legacy':{const v=await api('legacy');panel(v.every(n=>n.Execution==='退出已确认')?'历史入口已退出':'历史共享凭据','<p>历史使用无法归到具体领取人。</p>'+v.map(n=>field(n.Node,n.Execution)).join(''));return;}
- case 'rules':{const v=await api('rules');panel('当前订阅内容','<p class="lead">主备入口提供相同的当前版本。</p>'+field('公共规则版本',v)+field('凭据版本',edition(g))+field('使用截止',when(g.End)));return;}
+ case 'rules':{const v=await api('rules');panel('当前订阅内容','<p class="lead">主备入口提供相同的当前版本。</p>'+field('公共规则版本',v)+field('凭据版本',edition(g))+field('使用期限',termText(g)));return;}
  case 'leak':
   if(g.Kind==='personal'){await act('rotate');return;}
   modal('处理'+title(g)+'的泄露','<p class="lead">这次处置会影响 '+esc(g.ID)+' 的所有副本。合法使用者还需不需要访问？</p><form id="leak-choice">'+
@@ -286,7 +287,7 @@ async function act(action,el){
    '<div class="actions">'+button('取消','close')+'<button class="btn primary" disabled>核对处置范围</button></div></form>');return;
  case 'rotate':case 'revoke':case 'backup':
   activeRequest={Op:action,ID:g.ID,Request:crypto.randomUUID(),Expected:g.Rev};
-  modal({rotate:g.Kind==='personal'?'更换个人订阅的凭据？':'更换此订阅的凭据？',revoke:'永久停用此订阅？',backup:'更新备用地址？'}[action],field('目标订阅',g.ID)+field('使用截止',when(g.End))+(action==='backup'?field('原备用地址到期',when(g.BackupEnd)):'')+(action==='revoke'?field('受影响',g.ID+' 的所有副本')+field('继续可用','其他独立订阅'):'')+(action==='rotate'?field('恢复方式',g.Kind==='personal'?'管理者重新验证':g.Verified?'原领取账号重新验证':'管理者重新交付'):'')+'<p>'+esc({rotate:'旧配置会失效。请先核对恢复渠道，再重新交付。',revoke:'所有持有这份配置的人都会失去访问。再次分享会建立新授权。',backup:'保留节点凭据和使用截止日，重新签发备用地址。'}[action])+'</p>',button(action==='rotate'?(g.Kind==='personal'?'确认个人换密':'确认更换凭据'):action==='revoke'?'永久停用此订阅':'签发新备用地址','confirm',action==='revoke'?'danger':'primary'));return;
+  modal({rotate:g.Kind==='personal'?'更换个人订阅的凭据？':'更换此订阅的凭据？',revoke:'永久停用此订阅？',backup:'更新备用地址？'}[action],field('目标订阅',g.ID)+field('使用期限',termText(g))+(action==='backup'?field('原备用地址到期',when(g.BackupEnd)):'')+(action==='revoke'?field('受影响',g.ID+' 的所有副本')+field('继续可用','其他独立订阅'):'')+(action==='rotate'?field('恢复方式',g.Kind==='personal'?'管理者重新验证':g.Verified?'原领取账号重新验证':'管理者重新交付'):'')+'<p>'+esc({rotate:'旧配置会失效。请先核对恢复渠道，再重新交付。',revoke:'所有持有这份配置的人都会失去访问。再次分享会建立新授权。',backup:'保留节点凭据和使用截止日，重新签发备用地址。'}[action])+'</p>',button(action==='rotate'?(g.Kind==='personal'?'确认个人换密':'确认更换凭据'):action==='revoke'?'永久停用此订阅':'签发新备用地址','confirm',action==='revoke'?'danger':'primary'));return;
  case 'confirm':await applyAction(activeRequest);return;
  }
 }
@@ -331,7 +332,7 @@ async function start() {
  if (!invite) {await refresh(true);return;}
  try{
   const v=await api('invitation?token='+encodeURIComponent(invite));invitationID=v.ID;
-  app.innerHTML=header(true)+'<section class="public"><h1>'+esc(v.Bound?'此邀请已被领取':'领取分享')+'</h1><p class="lead">'+esc(v.Bound?'只有原领取账号可以重新验证取回。':scopeText(v)+' · 验证后绑定领取账号。')+'</p>'+refnum(v.ID)+(v.Bound?'':field('邀请有效至',when(v.InviteEnd)))+field('使用截止',when(v.End))+button(v.Bound?'验证原领取账号':'验证账号并领取','claim-start','primary')+'</section>';
+  app.innerHTML=header(true)+'<section class="public"><h1>'+esc(v.Bound?'此邀请已被领取':'领取分享')+'</h1><p class="lead">'+esc(v.Bound?'只有原领取账号可以重新验证取回。':scopeText(v)+' · 验证后绑定领取账号。')+'</p>'+refnum(v.ID)+(v.Bound?'':field('邀请有效至',when(v.InviteEnd)))+field('使用期限',termText(v))+button(v.Bound?'验证原领取账号':'验证账号并领取','claim-start','primary')+'</section>';
  }catch(e){
   const gone=e.status===404 || e.status===410;
   app.innerHTML=header(true)+'<section class="public"><h1>'+esc(e.status===410?'领取邀请已过期':gone?'领取邀请已失效':'暂时无法读取邀请')+'</h1><p class="lead">'+esc(gone?'请联系分享者获取新邀请。':'请检查网络后重试。')+'</p>'+(e.grantID?refnum(e.grantID):'')+(gone?'':button('重新读取邀请','retry-invite','primary'))+'</section>';

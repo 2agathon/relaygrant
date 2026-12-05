@@ -40,8 +40,8 @@ export function listPage(title, description, content = '', section='分享工作
 export const loadingBars = '<div class="skeleton" aria-hidden="true"></div><div class="skeleton short" aria-hidden="true"></div>';
 export const refnum = id => '<div class="refnum">'+esc(id)+'</div>';
 
-export function methodChoice(value, caption, detail, checked) {
-  return '<label class="pick"><input type="radio" name="method" value="'+value+'"'+(checked?' checked':'')+
+export function methodChoice(value, caption, detail, checked, group='method') {
+  return '<label class="pick"><input type="radio" name="'+esc(group)+'" value="'+value+'"'+(checked?' checked':'')+
     '><span>'+esc(caption)+'<small>'+esc(detail)+'</small></span></label>';
 }
 

@@ -127,7 +127,7 @@ def stage(bundle,root,nodeid,base,registry):
             for kind in [socket.SOCK_DGRAM,socket.SOCK_STREAM]:
                 with socket.socket(socket.AF_INET,kind) as probe:probe.bind(("0.0.0.0",port))
         with socket.socket() as probe:probe.bind(("127.0.0.1",PORT_EDGE))
-    old.update(node_id=nodeid,directory=str(NODE_STATE),unit=GRANT,token=split_key(old["token"],nodeid),
+    old.update(node_id=nodeid,download_role="backup" if manager else "primary",directory=str(NODE_STATE),unit=GRANT,token=split_key(old["token"],nodeid),
                edge_port=PORT_EDGE,port_min=base,port_max=base+slots-1)
     if manager:
         cfg=json.loads((ETC/"manager.json").read_bytes())

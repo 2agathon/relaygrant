@@ -13,7 +13,7 @@ const names = xs => xs.join('、') || '无';
 const grantName = g => g.Note || (g.Kind==='personal'?'个人订阅':'独立分享');
 const reach = n => !n.Seen?'尚无同步回执':Date.now()/1000-n.Seen>30?'同步失联':'同步正常';
 const issues = g => (g.Nodes||[]).filter(n=>n.Execution!=='已确认');
-const endSoon = g => g.State==='active' && g.End-Date.now()/1000<7*86400;
+const endSoon = g => g.State==='active' && g.TermMode!=='open' && g.End-Date.now()/1000<7*86400;
 const active = g => g.Nodes.filter(n=>n.Granted).map(n=>n.ID);
 const option = (n,checked,disabled,note) => '<label class="nodepick '+(checked?'checked':'')+'"><input type="checkbox" name="node" value="'+esc(n.ID)+'" '+(checked?'checked ':'')+(disabled?'disabled ':'')+'><span class="nodeinfo"><b>'+esc(n.Name)+'</b><small>'+esc(n.ID)+'</small></span><span class="nodehealth">'+esc(note)+'</span></label>';
 
@@ -23,7 +23,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
   function selected(){return state.grants.find(g=>g.ID===state.selected);}
   function show(which){lastMarkup='';page=which;message='';state.delivery=null;onNavigate();render();app.querySelector('.content h1')?.focus({preventScroll:true});}
   function listItems(list){
-    return list.map(g=>task(grantName(g),g.ID+' · '+names(g.Scope)+' · '+rowStatus(g),'open/'+g.ID)).join('');
+    return list.map(g=>task(grantName(g),g.ID+' · '+names(g.Scope)+' · '+(g.TermMode==='open'?'长期有效 · ':'')+rowStatus(g),'open/'+g.ID)).join('');
   }
   function body(){
     const g=selected(), reg=state.registry||[], entries=state.grants;
@@ -67,7 +67,10 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
           return option(x,chosen.includes(x.ID),pending,pending?'撤点待确认':reach(x));}).join(''))+
         (create&&draft.Kind==='share'?block('领取方式',methodChoice('direct','直接导入','无需填写接收人',!draft.Verified)+
           methodChoice('verified','验证账号后领取','通过一次性邀请绑定领取账号',draft.Verified)):'')+
-        (create?'<label for="scope-end">使用截止（本地时间）</label><input id="scope-end" name="end" type="datetime-local" required value="'+esc(draft.localEnd)+'">':'')+
+        (create&&draft.Kind==='share'&&state.longShares?block('使用期限',
+          methodChoice('fixed','指定截止日期','到期自动停止',draft.TermMode!=='open','term')+
+          methodChoice('open','长期有效','直到管理者收回',draft.TermMode==='open','term')):'')+
+        (create&&draft.TermMode!=='open'?'<label for="scope-end">使用截止（本地时间）</label><input id="scope-end" name="end" type="datetime-local" required value="'+esc(draft.localEnd)+'">':'')+
         (message?'<p class="banner warning" role="alert">'+esc(message)+'</p>':'')+
         actions('<button class="btn primary" '+((create||rotate)&&!chosen.length?'disabled':'')+'>'+(create?'核对分享':'预览影响')+'</button>',button('取消',create?'home':'detail'))+'</form>';
     }
@@ -77,7 +80,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
       const stop=preview==='revoke'||(preview==='scope'&&!subset.length);
       const title=stop?'永久停用整份订阅？':preview==='new'?'核对分享':preview==='rotate'?'确认轮换节点凭据':preview==='replace-link'?'作废'+(draft.Edge==='primary'?'主':'备用')+'下载地址？':'核对线路调整';
       return heading(title)+(!g||preview==='new'?'':field('订阅编号',g.ID))+
-        (preview==='new'?field('可用线路',names(subset))+field('使用截止',when(draft.End))+field('领取方式',draft.Verified?'验证账号后领取':'直接导入'):
+        (preview==='new'?field('可用线路',names(subset))+field('使用期限',draft.TermMode==='open'?'长期有效':when(draft.End))+field('领取方式',draft.Verified?'验证账号后领取':'直接导入'):
         stop?field('停止使用',names(old))+field('涉及范围','所有持有这份配置的人')+
            '<p class="banner warning">确认后等待各节点执行。再次分享时建立新授权。</p>':
         preview==='replace-link'?field('作废地址',draft.Edge==='primary'?'主订阅地址':'备用取回地址')+
@@ -105,7 +108,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
     if(effective && pending.some(n=>!n.Granted))result='撤点待确认';
     const failed=pending.filter(n=>n.Execution==='执行失败');
     const opName={scope:'线路调整',rotate:'凭据轮换','replace-link':'地址作废',revoke:'整份停用',backup:'备用地址补发'}[g.LastOp];
-    return ticket(g.ID,grantName(g),names(g.Scope)+' · '+result)+field('使用截止',when(g.End))+
+    return ticket(g.ID,grantName(g),names(g.Scope)+' · '+result)+field('使用期限',g.TermMode==='open'?'长期有效':when(g.End))+
       (opName?'<p class="banner '+(failed.length?'warning':g.Complete?'good':'')+'" role="status">'+esc(opName+(failed.length?'执行失败 · '+names(failed.map(n=>n.Node))+'，节点恢复后自动重试。':g.Complete?'已完成':'待确认 · 等待对应节点或下载入口的回执。'))+'</p>':'')+
       block('节点执行',g.Nodes.map(n=>field(n.Node+(n.Granted?'':' · 已撤授权'),n.Execution+
         (n.Execution!=='已确认'&&n.StopAt?' · 原停止时刻 '+when(n.StopAt):''))).join(''))+
@@ -113,7 +116,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
       (g.LastOp==='scope'&&g.Complete&&removed.length?'<p class="banner good">撤点已执行，保留线路可继续使用。</p>':'')+
       (g.LastOp==='rotate'||g.LastOp==='replace-link'?'<p class="banner">'+(g.Complete?'隔离已确认，可独立交付新版本。':'正在核对节点和旧下载入口。')+'</p>':'')+
       actions(...(effective?[button('查看与调整线路','new-scope','primary'),button('处理泄露','incident'),button('查看交付信息','delivery-view'),...(g.Kind==='personal'?[button('复制个人订阅地址','personal-copy')]:[])]:[button('重新分享','new/share','primary')]),
-        button('使用记录','activity'),...(effective?[button('编辑备注','note'),button('延长期限','extend'),button('公共规则','rules')]:[]));
+        button('使用记录','activity'),...(effective?[button('编辑备注','note'),...(g.TermMode==='open'?[]:[button('延长期限','extend')]),button('公共规则','rules')]:[]));
   }
   function render(){
     const reg=state.registry||[],g=selected();
@@ -131,6 +134,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
   }
   function editBox(form){
     draft.Scope=Array.from(form.querySelectorAll('input[name=node]:checked'),i=>i.value);
+    if(form.elements.term)draft.TermMode=form.elements.term.value;
     if(form.elements.method)draft.Verified=form.elements.method.value==='verified';
     if(form.elements.end)draft.localEnd=form.elements.end.value;
   }
@@ -151,7 +155,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
       const d=draft;if(!d)return true;
       let op=d.mode==='new'?'create':d.mode==='scope'&&!d.Scope.length?'revoke':d.mode;
       const data={Op:op,Request:d.Request,Expected:d.Expected||0,ID:d.ID||''};
-      if(op==='create')Object.assign(data,{Scope:d.Scope,Verified:d.Verified,Kind:d.Kind,End:d.End});
+      if(op==='create')Object.assign(data,{Scope:d.Scope,Verified:d.Verified,Kind:d.Kind,...(d.TermMode==='open'?{TermMode:'open'}:{TermMode:'fixed',End:d.End})});
       if(op==='scope')data.Scope=d.Scope;
       if(op==='rotate'){data.Scope=d.Scope;}
       if(op==='replace-link')data.Edge=d.Edge;
@@ -168,7 +172,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
     editBox(form);
     if(page==='choose'){
       draft.End=Math.floor(new Date(draft.localEnd).getTime()/1000);
-      if(!draft.Scope.length||!Number.isFinite(draft.End)||draft.End<=Date.now()/1000){message='请选择线路和未来的截止时间。';render();return true;}
+      if(!draft.Scope.length||(draft.TermMode!=='open'&&(!Number.isFinite(draft.End)||draft.End<=Date.now()/1000))){message='请选择线路和未来的截止时间。';render();return true;}
     }else if(page==='scope' && JSON.stringify([...draft.Scope].sort())===JSON.stringify(active(selected()).sort())){
       message='线路范围尚未改变。';render();return true;
     }
@@ -177,6 +181,7 @@ export function initWorkspace({app,state,when,change,deliver,invoke,onNavigate})
   function updateField(input){
     const form=input.closest('#scope-form');if(!form)return false;
     editBox(form);
+    if(input.name==='term'){render();return true;}
     if(input.name==='node'){
       input.closest('label').classList.toggle('checked',input.checked);
       form.querySelector('h2').textContent='使用线路 · 已选 '+draft.Scope.length+' / '+form.querySelectorAll('input[name=node]').length;

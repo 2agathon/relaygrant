@@ -54,7 +54,7 @@ func (s *Service) issue(input, invite, id string) error {
 			return e
 		}
 		for _, g := range list {
-			if g.State != "active" || g.End <= now {
+			if g.State != "active" || !g.validAt(now) {
 				continue
 			}
 			claiming := invite != "" && g.Invite == invite && (g.Holder == email || (g.Holder == "" && g.InviteEnd > now))
